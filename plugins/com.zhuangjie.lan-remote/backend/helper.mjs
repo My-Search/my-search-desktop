@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
+const HERE = process.pkg ? dirname(process.execPath) : dirname(fileURLToPath(import.meta.url));
 export const HELPER_PATH = join(HERE, "bin", process.platform === "win32" ? "ms-remote-agent.exe" : "ms-remote-agent");
 
 export class Helper extends EventEmitter {

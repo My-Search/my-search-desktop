@@ -8,7 +8,7 @@
   "autoUpdate": true,
   "author": "zhuangjie",
   "description": "同一局域网内的远程桌面：控制码 + 固定/临时密码、端到端加密、历史设备一键重连、在线状态与安全日志",
-  "changelog": "1.0.1：修复目标机未安装 Node 时后台无法启动（包内自带 node.exe）；主面板改用宿主 --surface/--card/--chip 主题 token，深色主题不再出现白底；修正主面板与会话窗口 Logo 的相对路径。1.0.0：首个版本。",
+  "changelog": "1.0.1：修复目标机未安装 Node 时后台无法启动（后台已编译为包内独立的 ms-remote-backend.exe，不再依赖系统 Node）；主面板改用宿主 --surface/--card/--chip 主题 token，深色主题不再出现白底；修正主面板与会话窗口 Logo 的相对路径。1.0.0：首个版本。",
   "homepage": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "repository": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "icon": "icon.svg",
@@ -36,7 +36,7 @@
   },
   "backend": {
     "entry": "backend/run.cmd",
-    "command": ["node.exe", "backend/index.mjs"],
+    "command": ["backend/ms-remote-backend.exe"],
     "protocol": "jsonrpc-stdio",
     "autostart": "always",
     "closeBehavior": "minimize",

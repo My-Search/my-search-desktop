@@ -9,7 +9,7 @@ const data = join(tmpdir(), "lan-remote-bundled-test");
 rmSync(data, { recursive: true, force: true });
 mkdirSync(data, { recursive: true });
 
-const child = spawn(join(root, "node.exe"), ["backend/index.mjs"], {
+const child = spawn(join(root, "backend/ms-remote-backend.exe"), [], {
   cwd: root,
   env: { ...process.env, PATH: "C:\\Windows\\System32", MS_PLUGIN_DATA_DIR: data },
   stdio: ["pipe", "pipe", "pipe"],

@@ -46,8 +46,8 @@ Windows 局域网内的远程桌面插件：同一网段内输入对方的**控�
 
 - TCP `45931`：控制通道（可改）。
 - UDP `45930`：组播发现 `239.255.77.89`（可改）。
-- 首次启动如 Windows 防火墙弹窗，请允许包内自带的 `node.exe` 在**专用网络**通信。
-- 1.0.1 起安装包自带 Node.js 运行时（`node.exe`，MIT 许可），目标机无需预装 Node。
+- 首次启动如 Windows 防火墙弹窗，请允许插件的 `ms-remote-backend.exe` 在**专用网络**通信。
+- 1.0.1 起后台编译为独立 `backend/ms-remote-backend.exe`（内嵌 Node 运行时，MIT 许可），目标机无需预装 Node。
 - 仅限局域网使用；不要直接把端口映射到公网。需要公网访问请叠加 VPN/WireGuard/Tailscale 等。
 
 ## 安全说明
@@ -64,9 +64,10 @@ Windows 局域网内的远程桌面插件：同一网段内输入对方的**控�
 ```text
 plugins/com.zhuangjie.lan-remote/
 ├─ plugin.json / meta.json / icon.svg
-├─ node.exe / NODE-LICENSE.txt  内置 Node 运行时（仅打包时带入）
-├─ backend/                 Node 常驻后台（stdio JSON-RPC）
-│  ├─ index.mjs             生命周期、RPC、通知、历史/审计
+├─ NODE-LICENSE.txt       后台 exe 内嵌 Node 运行时的许可证
+├─ backend/                独立后台进程（stdio JSON-RPC）
+│  ├─ ms-remote-backend.exe 由 backend/*.mjs 编译的独立可执行文件
+│  ├─ index.mjs             生命周期、RPC、通知、历史/审计（源码）
 │  ├─ config.mjs            配置、身份、历史、审计
 │  ├─ codes.mjs             控制码/临时密码/scrypt
 │  ├─ wire.mjs              外层帧 + AES-GCM
@@ -82,6 +83,17 @@ plugins/com.zhuangjie.lan-remote/
 ├─ ui/                      主面板与远控窗口
 └─ test/                    冒烟、认证、联调、UI 预览
 ```
+
+## 构建独立后台 exe
+
+后台用 `@yao-pkg/pkg` 把 `backend/index.mjs` 及其静态依赖编译成单文件，目标机不需要 Node：
+
+```powershell
+cd plugins/com.zhuangjie.lan-remote
+npx --yes @yao-pkg/pkg@latest backend/index.mjs --target node22-win-x64 --output backend/ms-remote-backend.exe
+```
+
+`backend/run.cmd` 与 `plugin.json` 的 `backend.command` 都指向这个 exe；修改后台源码后需要重新编译再打包。
 
 ## 构建 Rust 辅助进程
 
@@ -108,7 +120,7 @@ node test/session-preview.mjs
 ```
 
 - `auth-scenarios`：固定密码、DPAPI 免密重连、临时密码未轮换免密重连、轮换后 `E_PASSWORD_STALE`、新密码连接、错误密码。
-- `bundled-runtime`：把 `PATH` 收窄到 `System32`，只用包内 `node.exe` 启动后台，覆盖“目标机没有 Node”的场景。
+- `bundled-runtime`：把 `PATH` 收窄到 `System32`，只用包内 `ms-remote-backend.exe` 启动后台，覆盖“目标机没有 Node”的场景。
 - `integration`：双后台实例认证、MJPEG 首包、鼠标注入、断开通知。
 - `session-live`：真实后台 + 浏览器加载 `session.html`，验证 MJPEG、跨端口 POST 输入，以及模拟 MJPEG 不可达时自动切 JSON-RPC 兼容画面。
 - `ui-preview/session-preview`：Chrome 无头截图，检查主面板与会话页。
@@ -121,7 +133,7 @@ node test/session-preview.mjs
 - 未实现剪贴板、文件传输、音频、隐私屏、开机自启、公网穿透、UAC 安全桌面。
 - 被控端没有每次连接的确认弹窗/守护条，只有总开关。
 - 在线状态依赖 UDP 发现；若组播被防火墙拦截，历史可能显示离线，但手动 IP 仍可连接。
-- Rust 辅助进程未做代码签名，部分安全软件可能提示。
+- `ms-remote-backend.exe` 与 Rust 辅助进程未做代码签名，部分安全软件可能提示。
 - 会话窗口使用 `isolated:false` 的插件窗口访问本机 `127.0.0.1` MJPEG/POST；宿主 WebView2 若升级 PNA 策略，可能需要重新验证。
 
 ## 故障排查
