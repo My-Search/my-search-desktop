@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>局域网互传</title>
+  <link rel="stylesheet" href="detail.css">
+</head>
+<body>
+  <!--
+    局域网互传前台。节点结构固定，列表 / 弹层内容由 index.js 重建，
+    事件统一委托在 #app 上；颜色全部走宿主主题变量，自动适配深浅色。
+  -->
+  <div id="app" class="lt">
+    <header class="lt-head">
+      <div class="lt-head-main">
+        <h2 class="lt-title">局域网互传</h2>
+        <p class="lt-sub" id="lt-device-line">正在读取本机状态…</p>
+      </div>
+      <span class="lt-badge" id="lt-badge">连接中</span>
+      <button class="lt-btn" id="lt-refresh" type="button" title="重新广播并探测设备">刷新</button>
+    </header>
+
+    <p class="lt-banner" id="lt-banner" hidden></p>
+
+    <!-- 待发送 -->
+    <section class="lt-card">
+      <div class="lt-card-head">
+        <h3 class="lt-card-title">待发送</h3>
+        <span class="lt-meta" id="lt-pending-meta"></span>
+        <span class="lt-spacer"></span>
+        <button class="lt-btn lt-btn-sm" id="lt-pick-files" type="button">选文件</button>
+        <button class="lt-btn lt-btn-sm" id="lt-pick-folder" type="button">选文件夹</button>
+        <button class="lt-btn lt-btn-sm" id="lt-clear-pending" type="button" hidden>清空</button>
+      </div>
+      <div class="lt-chips" id="lt-pending"></div>
+      <p class="lt-empty-line" id="lt-pending-empty">拖文件到搜索框，或点上方按钮选择文件；再点设备卡片上的「发送」。</p>
+    </section>
+
+    <!-- 设备 -->
+    <section class="lt-card">
+      <div class="lt-card-head">
+        <h3 class="lt-card-title">附近设备</h3>
+        <span class="lt-meta" id="lt-peers-meta"></span>
+        <span class="lt-spacer"></span>
+        <button class="lt-btn lt-btn-sm" id="lt-peers-refresh" type="button">重新发现</button>
+      </div>
+      <div class="lt-peers" id="lt-peers"></div>
+      <p class="lt-empty-line" id="lt-peers-empty">还没有发现设备。两台机器都要装本插件并保持开启，且在同一局域网。</p>
+
+      <div class="lt-manual">
+        <input class="lt-input" id="lt-manual-addr" type="text" autocomplete="off"
+               placeholder="对方 IP 或 IP:端口，如 192.168.1.5:45921">
+        <button class="lt-btn lt-btn-sm" id="lt-manual-add" type="button">手动添加</button>
+      </div>
+      <p class="lt-hint">组播被路由器隔离时，自动发现会失效；用对方「设置」里显示的 IP 和端口手动添加即可。</p>
+    </section>
+
+    <!-- 进行中 -->
+    <section class="lt-card" id="lt-active-wrap" hidden>
+      <div class="lt-card-head">
+        <h3 class="lt-card-title">正在传输</h3>
+        <span class="lt-meta" id="lt-active-meta"></span>
+      </div>
+      <div class="lt-active" id="lt-active"></div>
+    </section>
+
+    <!-- 历史 -->
+    <section class="lt-card">
+      <div class="lt-card-head">
+        <h3 class="lt-card-title">传输记录</h3>
+        <span class="lt-meta" id="lt-history-meta"></span>
+        <span class="lt-spacer"></span>
+        <button class="lt-btn lt-btn-sm" id="lt-history-clear" type="button">清空</button>
+      </div>
+      <div class="lt-history" id="lt-history"></div>
+      <p class="lt-empty-line" id="lt-history-empty">还没有传输记录。</p>
+    </section>
+
+    <!-- 设置 -->
+    <details class="lt-card lt-settings" id="lt-settings">
+      <summary class="lt-settings-summary">
+        <span class="lt-card-title">设置</span>
+        <span class="lt-meta" id="lt-settings-meta"></span>
+      </summary>
+      <div class="lt-settings-body">
+        <div class="lt-field">
+          <label class="lt-label" for="lt-name">设备名称</label>
+          <div class="lt-control">
+            <input class="lt-input" id="lt-name" type="text" maxlength="32" autocomplete="off">
+            <p class="lt-hint">对方在设备列表里看到的名字。</p>
+          </div>
+        </div>
+
+        <div class="lt-field">
+          <label class="lt-label" for="lt-policy">接收方式</label>
+          <div class="lt-control">
+            <select class="lt-input lt-select" id="lt-policy">
+              <option value="trusted">信任设备自动接收，其他设备先确认（推荐）</option>
+              <option value="ask">每次接收都先确认</option>
+              <option value="all">任何人都自动接收（仅限可信局域网）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="lt-field">
+          <label class="lt-label" for="lt-dir">接收目录</label>
+          <div class="lt-control">
+            <div class="lt-inline">
+              <input class="lt-input" id="lt-dir" type="text" autocomplete="off">
+              <button class="lt-btn lt-btn-sm" id="lt-dir-pick" type="button">选择</button>
+              <button class="lt-btn lt-btn-sm" id="lt-dir-open" type="button">打开</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="lt-field">
+          <label class="lt-label" for="lt-enc">传输加密</label>
+          <div class="lt-control">
+            <label class="lt-check">
+              <input id="lt-enc" type="checkbox">
+              <span>用共享口令加密（AES-256-GCM）</span>
+            </label>
+            <div class="lt-inline lt-pass-row">
+              <input class="lt-input" id="lt-pass" type="password" autocomplete="new-password"
+                     placeholder="至少 6 位，两台机器必须完全一致">
+              <button class="lt-btn lt-btn-sm" id="lt-pass-toggle" type="button">显示</button>
+            </div>
+            <p class="lt-hint">只加密传输内容；设备发现仍会广播设备名。开启后双方都必须开启并使用相同口令。</p>
+          </div>
+        </div>
+
+        <div class="lt-field">
+          <label class="lt-label">服务</label>
+          <div class="lt-control">
+            <label class="lt-check">
+              <input id="lt-service" type="checkbox">
+              <span>允许别人向我发送文件（关闭后本机不再接收）</span>
+            </label>
+            <label class="lt-check">
+              <input id="lt-discovery" type="checkbox">
+              <span>自动发现局域网内的设备（UDP 组播 + 广播）</span>
+            </label>
+            <div class="lt-inline lt-port-row">
+              <label class="lt-port">HTTP 端口
+                <input class="lt-input" id="lt-http-port" type="number" min="0" max="65535" step="1">
+              </label>
+              <label class="lt-port">发现端口
+                <input class="lt-input" id="lt-udp-port" type="number" min="1" max="65535" step="1">
+              </label>
+            </div>
+            <p class="lt-hint">HTTP 端口填 0 表示自动选择；修改端口、服务开关或发现开关后会重启后台服务。Windows 首次监听可能需要放行防火墙。</p>
+          </div>
+        </div>
+
+        <div class="lt-settings-foot">
+          <span class="lt-meta" id="lt-settings-status"></span>
+          <span class="lt-spacer"></span>
+          <button class="lt-btn lt-btn-primary" id="lt-save" type="button">保存设置</button>
+        </div>
+      </div>
+    </details>
+
+    <!-- 接收确认弹层 -->
+    <div class="lt-mask" id="lt-offer" hidden>
+      <div class="lt-modal" role="dialog" aria-modal="true" aria-labelledby="lt-offer-title">
+        <h3 class="lt-modal-title" id="lt-offer-title">收到文件</h3>
+        <p class="lt-modal-sub" id="lt-offer-sub"></p>
+        <div class="lt-offer-files" id="lt-offer-files"></div>
+        <p class="lt-hint" id="lt-offer-dir-line"></p>
+        <p class="lt-countdown" id="lt-offer-countdown"></p>
+        <div class="lt-modal-actions">
+          <button class="lt-btn" id="lt-offer-reject" type="button">拒绝</button>
+          <span class="lt-spacer"></span>
+          <button class="lt-btn" id="lt-offer-trust" type="button">接收并信任对方</button>
+          <button class="lt-btn lt-btn-primary" id="lt-offer-accept" type="button">接收</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="index.js"></script>
+</body>
+</html>

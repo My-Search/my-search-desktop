@@ -99,6 +99,13 @@
       "createTime": "2026-11-23T04:18:33.793Z",
       "latestVersionUpdateTime": "2026-11-27T01:51:34.120Z",
       "lastVersion": "1.0.1"
+    },
+    {
+      "plugin": "official-plugins/com.zhuangjie.lan-transfer",
+      "official": false,
+      "createTime": "2026-12-01T13:05:48.663Z",
+      "latestVersionUpdateTime": "2026-12-01T13:05:48.663Z",
+      "lastVersion": "1.0.0"
     }
   ],
   "three-parties": [
