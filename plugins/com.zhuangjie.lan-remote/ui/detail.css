@@ -7,18 +7,21 @@
 *, *::before, *::after { box-sizing: border-box; }
 
 #app.lr {
-  --lr-bg: var(--bg, #f3f5fa);
-  --lr-surface: var(--surface, #ffffff);
-  --lr-surface-2: color-mix(in srgb, var(--surface, #ffffff) 86%, var(--bg, #f3f5fa));
-  --lr-text: var(--text, #17233c);
-  --lr-muted: var(--muted, #6b7890);
-  --lr-line: var(--line, #e4e8f1);
-  --lr-accent: var(--accent, #3f6dff);
-  --lr-accent-soft: color-mix(in srgb, var(--lr-accent) 12%, var(--lr-surface));
-  --lr-accent-line: color-mix(in srgb, var(--lr-accent) 30%, var(--lr-line));
-  --lr-ok: var(--ok, #1f9d68);
+  /* 宿主只暴露 surface/card/field/chip 等 token，没有 --bg。
+     页面底色用 --surface，卡片用 --card，次级块用 --chip，才能在浅色/深色下
+     同时正确；只挂兜底值会导致深色主题下“侧栏是深色、主区是白色”。 */
+  --lr-bg: var(--surface, #f5f6f8);
+  --lr-surface: var(--card, #ffffff);
+  --lr-surface-2: var(--chip, #fafbfc);
+  --lr-text: var(--text, #1f2329);
+  --lr-muted: var(--muted, #7a828e);
+  --lr-line: var(--line, #e6e8ec);
+  --lr-accent: var(--accent, #4a4ab8);
+  --lr-accent-soft: var(--accent-soft-bg, color-mix(in srgb, var(--lr-accent) 12%, var(--lr-surface)));
+  --lr-accent-line: var(--accent-soft-border, color-mix(in srgb, var(--lr-accent) 30%, var(--lr-line)));
+  --lr-ok: var(--ok, #1a9c5b);
   --lr-ok-soft: color-mix(in srgb, var(--lr-ok) 13%, var(--lr-surface));
-  --lr-danger: var(--err, #d6455d);
+  --lr-danger: var(--err, #e02424);
   --lr-danger-soft: color-mix(in srgb, var(--lr-danger) 11%, var(--lr-surface));
   --lr-warn: #b7791f;
   --lr-shadow: 0 10px 30px color-mix(in srgb, #1c2b4a 9%, transparent);

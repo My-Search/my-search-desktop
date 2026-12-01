@@ -7,3 +7,4 @@ native/target/
 test/.tmp-*/
 test/_shot-*.png
 test/helper-frame.jpg
+test/_chrome-profile-*/

@@ -82,8 +82,12 @@ var ms = {
 })();
 `;
 
-const html = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/ui/detail.css"></head>
-<body style="margin:0;background:#eef1f7;padding:18px">
+const dark = process.env.LR_PREVIEW_THEME === "dark";
+const hostTheme = dark
+  ? `:root{--line:#3b3e45;--text:#e4e6ea;--muted:#98a0ab;--surface:#1f2125;--card:#292c31;--field:#222429;--chip:#26292e;--accent:#a5a6ff;--accent-soft-bg:#343552;--accent-soft-border:#474978;--ok:#3ddc84;--err:#ff6b6b}`
+  : `:root{--line:#e6e8ec;--text:#1f2329;--muted:#7a828e;--surface:#f5f6f8;--card:#ffffff;--field:#fbfbfd;--chip:#fafbfc;--accent:#4a4ab8;--accent-soft-bg:#eef0ff;--accent-soft-border:#c7c8f5;--ok:#1a9c5b;--err:#e02424}`;
+const html = `<!doctype html><html><head><meta charset="utf-8"><style>${hostTheme}</style><link rel="stylesheet" href="/ui/detail.css"></head>
+<body style="margin:0;background:${dark ? "#111216" : "#eef1f7"};padding:18px">
 <div id="plugin-view-root">${detail}</div>
 <script src="/harness.js"></script></body></html>`;
 
@@ -160,8 +164,9 @@ async function waitFor(expr, timeout = 4000) {
 await S("Page.navigate", { url: base + "/" }, sessionId);
 await waitFor("window.__ready === true && document.getElementById('control-code').textContent.indexOf('583') === 0");
 await new Promise((r) => setTimeout(r, 300));
+const suffix = dark ? "-dark" : "";
 const shot = await S("Page.captureScreenshot", { format: "png" }, sessionId);
-await writeFile(path.join(root, "test", "_shot-lan-remote-home.png"), Buffer.from(shot.result.data, "base64"));
+await writeFile(path.join(root, "test", `_shot-lan-remote-home${suffix}.png`), Buffer.from(shot.result.data, "base64"));
 console.log("screenshot saved");
 console.log("errors", errors);
 console.log("history rows", await ev("document.querySelectorAll('#history-list .lr-hist-row').length"));
@@ -169,11 +174,11 @@ console.log("header", await ev("document.getElementById('page-title').textConten
 await ev("document.querySelector('.lr-nav-item[data-page=devices]').click()");
 await new Promise((r) => setTimeout(r, 300));
 const shot2 = await S("Page.captureScreenshot", { format: "png" }, sessionId);
-await writeFile(path.join(root, "test", "_shot-lan-remote-devices.png"), Buffer.from(shot2.result.data, "base64"));
+await writeFile(path.join(root, "test", `_shot-lan-remote-devices${suffix}.png`), Buffer.from(shot2.result.data, "base64"));
 await ev("document.querySelector('.lr-nav-item[data-page=settings]').click()");
 await new Promise((r) => setTimeout(r, 300));
 const shot3 = await S("Page.captureScreenshot", { format: "png" }, sessionId);
-await writeFile(path.join(root, "test", "_shot-lan-remote-settings.png"), Buffer.from(shot3.result.data, "base64"));
+await writeFile(path.join(root, "test", `_shot-lan-remote-settings${suffix}.png`), Buffer.from(shot3.result.data, "base64"));
 console.log("screenshots saved");
 chrome.kill();
 server.close();

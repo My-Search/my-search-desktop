@@ -21,7 +21,7 @@ Windows 局域网内的远程桌面插件：同一网段内输入对方的**控�
 
 ### 方式 A：安装 `.mspp`（推荐）
 
-1. 在应用「设置 → 插件」中安装 `dist/com.zhuangjie.lan-remote-1.0.0.mspp`。
+1. 在应用「设置 → 插件」中安装 `dist/com.zhuangjie.lan-remote-1.0.1.mspp`（或从插件市场搜索「局域网远控」）。
 2. 搜索「远控」或「局域网远控」打开插件。
 3. 首次使用会请求 `ui.inlay`、`ui.window`、`ui.notify`、`backend.spawn` 权限，请允许。
 
@@ -46,7 +46,8 @@ Windows 局域网内的远程桌面插件：同一网段内输入对方的**控�
 
 - TCP `45931`：控制通道（可改）。
 - UDP `45930`：组播发现 `239.255.77.89`（可改）。
-- 首次启动如 Windows 防火墙弹窗，请允许 Node.js 在**专用网络**通信。
+- 首次启动如 Windows 防火墙弹窗，请允许包内自带的 `node.exe` 在**专用网络**通信。
+- 1.0.1 起安装包自带 Node.js 运行时（`node.exe`，MIT 许可），目标机无需预装 Node。
 - 仅限局域网使用；不要直接把端口映射到公网。需要公网访问请叠加 VPN/WireGuard/Tailscale 等。
 
 ## 安全说明
@@ -63,6 +64,7 @@ Windows 局域网内的远程桌面插件：同一网段内输入对方的**控�
 ```text
 plugins/com.zhuangjie.lan-remote/
 ├─ plugin.json / meta.json / icon.svg
+├─ node.exe / NODE-LICENSE.txt  内置 Node 运行时（仅打包时带入）
 ├─ backend/                 Node 常驻后台（stdio JSON-RPC）
 │  ├─ index.mjs             生命周期、RPC、通知、历史/审计
 │  ├─ config.mjs            配置、身份、历史、审计
