@@ -163,6 +163,49 @@
 .lt-banner.error { border-color: color-mix(in srgb, var(--lt-danger) 45%, var(--line, #e6e8ec)); background: var(--lt-danger-soft); color: var(--lt-danger); }
 .lt-banner.success { border-color: color-mix(in srgb, var(--lt-ok) 45%, var(--line, #e6e8ec)); background: var(--lt-ok-soft); color: var(--lt-ok); }
 
+/* ===== 拖入高亮 ===== */
+.lt-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--lt-accent) 10%, transparent);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+.lt-drop-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 360px;
+  padding: 22px 30px;
+  border: 2px dashed var(--lt-accent);
+  border-radius: 15px;
+  background: var(--card, #fff);
+  box-shadow: 0 10px 32px color-mix(in srgb, #000 18%, transparent);
+  text-align: center;
+}
+.lt-drop-icon {
+  color: var(--lt-accent);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  transform: translateY(-1px);
+}
+.lt-drop-title {
+  color: var(--text, #172b4d);
+  font-size: 15px;
+  font-weight: 650;
+}
+.lt-drop-sub {
+  color: var(--muted, #6b7a90);
+  font-size: 12.5px;
+}
+
 /* ===== 待发送 ===== */
 .lt-chips {
   display: flex;

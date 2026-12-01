@@ -23,6 +23,15 @@
 
     <p class="lt-banner" id="lt-banner" hidden></p>
 
+    <!-- 拖入文件/文件夹时覆盖整个插件窗口的落点提示 -->
+    <div class="lt-drop-overlay" id="lt-drop-overlay" hidden aria-hidden="true">
+      <div class="lt-drop-box">
+        <div class="lt-drop-icon" aria-hidden="true">⇩</div>
+        <div class="lt-drop-title">松开以添加文件或文件夹</div>
+        <div class="lt-drop-sub">会加入「待发送」，不会自动上传</div>
+      </div>
+    </div>
+
     <!-- 待发送 -->
     <section class="lt-card">
       <div class="lt-card-head">
@@ -34,7 +43,7 @@
         <button class="lt-btn lt-btn-sm" id="lt-clear-pending" type="button" hidden>清空</button>
       </div>
       <div class="lt-chips" id="lt-pending"></div>
-      <p class="lt-empty-line" id="lt-pending-empty">拖文件到搜索框，或点上方按钮选择文件；再点设备卡片上的「发送」。</p>
+      <p class="lt-empty-line" id="lt-pending-empty">拖文件或文件夹到本页面，或拖到搜索框；也可以粘贴文件后再打开本插件。也可点上方按钮选择。</p>
     </section>
 
     <!-- 设备 -->

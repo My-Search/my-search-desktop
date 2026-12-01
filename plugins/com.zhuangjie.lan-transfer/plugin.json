@@ -2,13 +2,13 @@
   "$schema": "../../packages/plugin-types/plugin.schema.json",
   "id": "com.zhuangjie.lan-transfer",
   "name": "局域网互传",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "apiVersion": 1,
   "minAppVersion": "7.9.15",
   "autoUpdate": true,
   "author": "zhuangjie",
   "description": "同一局域网内的两台设备互传文件：自动发现附近设备、流式收发文件与文件夹，可选共享口令加密",
-  "changelog": "首个版本：UDP 组播/广播自动发现 + 手动 IP 兜底；HTTP 流式传输（支持大文件与文件夹递归）；SHA-256 校验与同名自动改名；共享口令 AES-256-GCM 可选加密；信任设备自动接收。",
+  "changelog": "1.0.0：首个版本：UDP 组播/广播自动发现 + 手动 IP 兜底；HTTP 流式传输（支持大文件与文件夹递归）；SHA-256 校验与同名自动改名；共享口令 AES-256-GCM 可选加密；信任设备自动接收。1.0.1：修复搜索框附件在插件已打开/会话保活时不进入待发送的问题；支持把文件或文件夹直接拖入插件窗口，增加拖拽落点高亮；handlers 同时声明 folders。",
   "homepage": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-transfer",
   "repository": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-transfer",
   "icon": "icon.svg",
@@ -27,7 +27,8 @@
       "subSearch": false
     },
     "handlers": {
-      "files": true
+      "files": true,
+      "folders": true
     },
     "detailView": {
       "entry": "ui/detail.html",

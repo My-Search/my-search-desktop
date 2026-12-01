@@ -23,7 +23,8 @@
 2. 两台机器都安装本插件，并确认机器上有可用的 `node`（后台进程通过 `node backend/index.mjs` 启动；与现有官方插件一致）。
 2. 在搜索框输入 **互传** 打开界面。默认已开启「接收服务」和「自动发现」。
 3. 在「附近设备」里找到对方，点「发送」；也可以先「选文件 / 选文件夹」加入待发送列表，再点某台设备的「发送」。
-   把文件拖进搜索框同样会进入待发送列表（`handles.files`）。
+   把文件/文件夹拖进搜索框，或**直接拖进本插件页面**，都会进入待发送列表；也可以先粘贴文件再打开本插件。
+   插件已打开/最小化时，搜索框附件发生变化会自动同步到待发送列表（`handlers.files` + `handlers.folders`）。
 4. 对方在线且图标显示「已加密 / 明文」；两边**加密状态与口令必须一致**，否则发送会直接报错，不会静默降级。
 5. 接收方按策略处理：
    - `信任设备自动接收`：已信任的设备直接收；陌生设备弹「接收 / 接收并信任 / 拒绝」。
@@ -77,7 +78,7 @@
 - 发现仅支持 IPv4；跨网段、AP 隔离、部分企业 Wi-Fi 会阻断组播/广播，此时只能手动 IP。
 - 不提供断点续传；中断后需重新发送。
 - 同时最多 3 个发送任务；一次最多 5000 个文件。
-- 两端协议版本必须一致（本版 `1.0.0`）；设备名与端口会随配置变化。
+- 两端协议版本必须一致（协议 `1`，本插件版本 `1.0.1`）；设备名与端口会随配置变化。
 - 接收端界面未打开时，`每次确认` 策略无法弹窗，会在约 115 秒后拒绝。
 
 ## 开发与测试
@@ -87,7 +88,7 @@
 node test/lan-transfer.test.mjs
 
 # 打包 .mspp（内部会先做清单校验）
-node test/pack-plugin.mjs plugins/com.zhuangjie.lan-transfer -o dist/com.zhuangjie.lan-transfer-1.0.0.mspp
+node test/pack-plugin.mjs plugins/com.zhuangjie.lan-transfer -o dist/com.zhuangjie.lan-transfer-1.0.1.mspp
 
 # 只校验清单
 node scripts/gen-plugin-schema.mjs --check

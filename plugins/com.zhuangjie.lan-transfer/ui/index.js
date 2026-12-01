@@ -20,6 +20,7 @@
   var dom = {};
   [
     "lt-badge", "lt-device-line", "lt-refresh", "lt-banner",
+    "lt-drop-overlay",
     "lt-pending", "lt-pending-meta", "lt-pending-empty", "lt-pick-files", "lt-pick-folder", "lt-clear-pending",
     "lt-peers", "lt-peers-meta", "lt-peers-empty", "lt-peers-refresh", "lt-manual-addr", "lt-manual-add",
     "lt-active-wrap", "lt-active", "lt-active-meta",
@@ -50,6 +51,8 @@
     history: [],
     offers: [],
     offerBusy: false,
+    /** 已见过的搜索框附件 key（路径小写），避免重复事件把同一项反复加回待发送 */
+    attachmentKeys: {},
     bannerTimer: null,
     pollTimer: null,
     tickTimer: null,
@@ -336,14 +339,141 @@
     return Promise.resolve(0);
   }
 
-  function loadAttachments() {
-    if (!ms.input || typeof ms.input.attachments !== "function") return;
-    Promise.resolve(ms.input.attachments())
+  function attachmentKey(item) {
+    return String((item && item.path) || "").replace(/\\/g, "/").toLowerCase();
+  }
+
+  /**
+   * 读取搜索框附件并加入待发送。
+   *
+   * 只添加「本次新出现」的路径，不重复添加已经见过的附件：这样用户把某个
+   * chip 从待发送移除后，附件变化事件不会立刻把它加回来；如果用户真的把
+   * 附件从搜索框移除后再重新粘贴同一路径，上一轮 key 已经消失，会重新加入。
+   *
+   * @param {{notify?: boolean}} [opts] notify=true 时对新增项弹提示（初始化时不要弹）
+   */
+  function loadAttachments(opts) {
+    if (!ms.input || typeof ms.input.attachments !== "function") return Promise.resolve(0);
+    var notify = Boolean(opts && opts.notify);
+    var read;
+    try {
+      read = ms.input.attachments();
+    } catch (e) {
+      return Promise.resolve(0);
+    }
+    return Promise.resolve(read)
       .then(function (list) {
-        if (!Array.isArray(list) || list.length === 0) return;
-        addPending(list);
+        list = Array.isArray(list) ? list : [];
+        var next = {};
+        var fresh = [];
+        list.forEach(function (item) {
+          var key = attachmentKey(item);
+          if (!key) return;
+          next[key] = true;
+          if (!state.attachmentKeys[key]) fresh.push(item);
+        });
+        state.attachmentKeys = next;
+        var added = addPending(fresh);
+        if (added > 0 && notify) {
+          showBanner("已从搜索框添加 " + added + " 项到待发送", "success");
+        }
+        return added;
       })
-      .catch(function () { /* 没有附件很正常 */ });
+      .catch(function () { /* 没有附件很正常 */ return 0; });
+  }
+
+  function setDropActive(active) {
+    var overlay = dom["lt-drop-overlay"];
+    if (!overlay) return;
+    overlay.hidden = !active;
+  }
+
+  function hasFileDrag(e) {
+    var dt = e && e.dataTransfer;
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    var types = dt.types;
+    if (!types) return false;
+    for (var i = 0; i < types.length; i++) {
+      if (String(types[i]).toLowerCase() === "files") return true;
+    }
+    return false;
+  }
+
+  /**
+   * 拖入路径的两个来源：
+   *   - 真实应用：宿主原生拖放吃掉 HTML5 事件，统一派发 ms-dropped-paths；
+   *   - 浏览器预览/旧宿主：退化为 HTML5 drop（能拿到 file.path 时也接收）。
+   *
+   * entries 里的 isDir 由宿主提供，文件夹可以直接加入待发送；不污染搜索框附件。
+   */
+  function ingestDroppedPaths(detail) {
+    if (!detail) return 0;
+    var entries = detail.entries;
+    if (!Array.isArray(entries) || entries.length === 0) {
+      entries = (Array.isArray(detail.paths) ? detail.paths : []).map(function (p) {
+        return { path: p, isDir: false };
+      });
+    }
+    var added = addPending(entries);
+    if (added > 0) {
+      showBanner("已添加 " + added + " 项到待发送，点设备上的「发送」开始传输", "success");
+    }
+    return added;
+  }
+
+  function bindDragAndDrop() {
+    if (!appEl) return;
+
+    document.addEventListener("ms-attachments-changed", function () {
+      if (!alive()) return;
+      loadAttachments({ notify: true });
+    });
+
+    document.addEventListener("ms-dropped-paths", function (e) {
+      if (!alive()) return;
+      setDropActive(false);
+      ingestDroppedPaths(e && e.detail);
+    });
+
+    document.addEventListener("ms-drop-hover", function (e) {
+      if (!alive()) return;
+      setDropActive(Boolean(e && e.detail && e.detail.active));
+    });
+
+    // 原生拖放不可用时的兜底；Tauri 主窗口通常由上面的 ms-dropped-paths 接管。
+    var depth = 0;
+    appEl.addEventListener("dragenter", function (e) {
+      if (!hasFileDrag(e)) return;
+      e.preventDefault();
+      depth++;
+      setDropActive(true);
+    });
+    appEl.addEventListener("dragover", function (e) {
+      if (!hasFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setDropActive(true);
+    });
+    appEl.addEventListener("dragleave", function (e) {
+      if (!hasFileDrag(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDropActive(false);
+    });
+    appEl.addEventListener("drop", function (e) {
+      if (!hasFileDrag(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDropActive(false);
+      var files = e.dataTransfer && e.dataTransfer.files;
+      var paths = [];
+      for (var i = 0; files && i < files.length; i++) {
+        var f = files[i];
+        if (f && f.path) paths.push({ path: f.path, name: f.name || baseName(f.path), isDir: false });
+      }
+      if (paths.length > 0) ingestDroppedPaths({ entries: paths });
+      else showBanner("没有拿到文件路径；请在应用窗口内拖入，或改用「选文件 / 选文件夹」", "error", true);
+    });
   }
 
   /* ======================= 设备 ======================= */
@@ -1020,7 +1150,11 @@
   function boot() {
     bind();
     subscribe();
+    bindDragAndDrop();
     renderPending();
+    // 不依赖后台握手：先读一次搜索框附件。会话被保活后重新打开时，
+    // 这一调用也能接住之前粘贴进来的文件；之后的附件变化靠广播继续补。
+    loadAttachments();
 
     Promise.all([call("status"), call("settings.get")]).then(function (rs) {
       if (!alive()) return;
