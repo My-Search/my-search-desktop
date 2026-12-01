@@ -60,7 +60,7 @@ if (!bin) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const VIEW_W = 800;
+const VIEW_W = 800; /* 130% 用 768：窗口物理 998 -> 布局 768.46 = 999 设备，与真实窗口一致 */
 const VIEW_H = 48;
 
 /** 量：上下左右四条边各自的连续边框像素数 */
@@ -95,7 +95,7 @@ function edgeThickness(png, borderRgb) {
   };
 }
 
-async function measureAt(scale) {
+async function measureAt(scale, scheme = "light") {
   const userDir = path.join(root, "test", `_chrome-profile-frame-${scale}`);
   await rm(userDir, { recursive: true, force: true });
   const chrome = spawn(
@@ -154,18 +154,18 @@ async function measureAt(scale) {
     await S("Page.enable", {}, sessionId);
     await S(
       "Emulation.setEmulatedMedia",
-      { features: [{ name: "prefers-color-scheme", value: "light" }] },
+      { features: [{ name: "prefers-color-scheme", value: scheme }] },
       sessionId
     );
     // 视口 = 窗口逻辑尺寸；125%/150% 下 ×缩放 都是整数设备像素，四条边可比
     await S(
       "Emulation.setDeviceMetricsOverride",
       {
-        width: VIEW_W,
+        width: scale === 1.3 ? 768 : VIEW_W,
         height: VIEW_H,
         deviceScaleFactor: scale,
         mobile: false,
-        screenWidth: VIEW_W,
+        screenWidth: scale === 1.3 ? 768 : VIEW_W,
         screenHeight: VIEW_H,
       },
       sessionId
@@ -203,6 +203,7 @@ async function measureAt(scale) {
         w: r.width,
         h: r.height,
         iw: window.innerWidth,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
         ih: window.innerHeight,
       };
     })()`);
@@ -211,13 +212,15 @@ async function measureAt(scale) {
       .map((v) => Number(v.trim()));
     const shot = await S(
       "Page.captureScreenshot",
-      { format: "png", captureBeyondViewport: false },
+      /* 用 clip = 布局尺寸截屏：真实窗口的合成面就是「物理宽高」，比 CDP 默认的
+         视口取整结果更贴近生产（默认会少 1 像素，把贴缘边框误裁成 2）。 */
+      { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: info.w, height: info.h, scale: 1 } },
       sessionId
     );
     if (!shot.result?.data) throw new Error("截图失败");
     const png = PNG.sync.read(Buffer.from(shot.result.data, "base64"));
     const t = edgeThickness(png, borderRgb);
-    return { scale, dpr, info, png, t };
+    return { scale, dpr, info, png, t, borderRgb };
   } finally {
     ws.close();
     chrome.kill("SIGKILL");
@@ -226,14 +229,22 @@ async function measureAt(scale) {
 }
 
 let failed = 0;
-for (const scale of [1.25, 1.5]) {
+for (const [scale, scheme] of [[1.25, "light"], [1.3, "light"], [1.5, "light"], [1.3, "dark"]]) {
   try {
-    const { dpr, info, png, t } = await measureAt(scale);
+    const { dpr, info, png, t, borderRgb } = await measureAt(scale, scheme);
     const borderPhys = parseFloat(info.border) * dpr;
     const expectDevice = Math.max(2, Math.ceil(2 * dpr - 1e-6));
-    const label = `缩放 ${scale * 100}%`;
-    if (Math.abs(borderPhys - expectDevice) > 1e-6) {
+    const label = `缩放 ${scale * 100}%${scheme === "dark" ? "（深色）" : ""}`;
+    if (Math.abs(borderPhys - expectDevice) > 1e-3) {
       console.error(`❌ ${label}: 边框 ${info.border}×${dpr}=${borderPhys} 设备像素，期望 ${expectDevice}`);
+      failed++;
+      continue;
+    }
+    // 底色必须是外框色：非整数设备像素缩放下，窗口右/下缘会剩 < 1 像素的底色，
+    // 与边框同色才不会显得那两条边细一截。
+    const bodyRgb = (info.bodyBg.match(/\d+/g) || []).map(Number).slice(0, 3);
+    if (bodyRgb.some((v, i) => Math.abs(v - borderRgb[i]) > 3)) {
+      console.error(`❌ ${label}: body 底色 ${info.bodyBg} 与外框色 ${info.color} 不一致`);
       failed++;
       continue;
     }
@@ -252,7 +263,7 @@ for (const scale of [1.25, 1.5]) {
       `✓ ${label}：四边均 ${edges[0]} 设备像素（box ${info.w}x${info.h} CSS / 截图 ${png.width}x${png.height}）`
     );
   } catch (e) {
-    console.error(`❌ 缩放 ${scale * 100}%：${e.message}`);
+    console.error(`❌ 缩放 ${scale * 100}%${scheme === "dark" ? "（深色）" : ""}：${e.message}`);
     failed++;
   }
 }

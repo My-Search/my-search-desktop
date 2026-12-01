@@ -267,8 +267,10 @@ if (!borderColor) fail(`❌ 取不到边框色：${geom.borderColor}`);
 const x = Math.round(png.width * 0.45); // 中间偏左，避开文字与叶子 logo
 const last = px(x, png.height - 1);
 const first = px(x, 0);
-if (near(last, bodyBg, 8)) {
-  fail(`❌ 底部露出页面底色（搜索框下巴）：rgb=${last.join(",")}，底色 ${geom.bg}`);
+// 底色必须与外框同色：非整数设备像素缩放时窗口右/下缘会剩 < 1 像素的底色，
+// 与边框同色后这半像素读起来仍是边框（也算把「下巴」彻底藏掉）。
+if (!near(bodyBg, borderColor, 8)) {
+  fail(`❌ 页面底色 ${geom.bg} 与外框色 ${geom.borderColor} 不一致，贴缘半像素会露色`);
 }
 if (!near(last, borderColor, 40)) fail(`❌ 底部不是边框色：rgb=${last.join(",")}，边框 ${geom.borderColor}`);
 // 顶部同样是边框色（确认上下对称，没有把边框画丢）

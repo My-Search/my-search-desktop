@@ -427,11 +427,22 @@ fn apply_theme_to_windows(app: &tauri::AppHandle, pref: ThemePref, resolved_dark
     let native = native_theme(pref);
     for (label, win) in app.webview_windows() {
         let _ = win.set_theme(native);
-        // 浅色下各窗口底色不同：主窗口 html/body 是纯白，设置窗口是 --surface #f5f6f8
-        let background = if resolved_dark {
+        // 浅色下各窗口底色不同：主窗口底 = 外框色，设置窗口是 --surface #f5f6f8
+        //
+        // 主窗口为什么用外框色而不是白/面板色：非整数设备像素的缩放（120%/130%）
+        // 下窗口物理宽高 ÷ 缩放系数是小数，WebView2 的视口只能取整数 DIP，贴右/
+        // 下窗口缘就会剩下 < 1 设备像素的窗口底色；同时边框在贴缘一侧会被向内取整。
+        // 这半像素若填白/面板色，视觉上就是「右边、下边比左边、上边细一截」。
+        // 填成外框色（浅色 #cecece / 深色 #525760）后，它与边框连成一片，
+        // 四边在任何缩放下看起来都是等厚的。
+        let background = if label == "main" {
+            if resolved_dark {
+                Color(82, 87, 96, 255) // #525760 —— 深色外框色
+            } else {
+                Color(206, 206, 206, 255) // #cecece —— 浅色外框色
+            }
+        } else if resolved_dark {
             Color(31, 33, 37, 255) // #1f2125 —— 与深色主题 --surface 一致
-        } else if label == "main" {
-            Color(255, 255, 255, 255)
         } else {
             Color(245, 246, 248, 255) // #f5f6f8 —— 与浅色主题 --surface 一致
         };
