@@ -104,7 +104,14 @@
       "plugin": "official-plugins/com.zhuangjie.lan-transfer",
       "official": false,
       "createTime": "2026-12-01T13:05:48.663Z",
-      "latestVersionUpdateTime": "2026-12-01T13:05:48.663Z",
+      "latestVersionUpdateTime": "2026-12-01T14:51:38.764Z",
+      "lastVersion": "1.0.2"
+    },
+    {
+      "plugin": "official-plugins/com.zhuangjie.lan-remote",
+      "official": false,
+      "createTime": "2026-12-01T14:05:00.000Z",
+      "latestVersionUpdateTime": "2026-12-01T14:05:00.000Z",
       "lastVersion": "1.0.0"
     }
   ],
