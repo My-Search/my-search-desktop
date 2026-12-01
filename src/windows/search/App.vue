@@ -65,7 +65,7 @@ import {
   animateWindowSize,
   cancelWindowResizeAnimation,
   getDefaultWindowWidth,
-  snapHeightToScaleGrid,
+  snapHeightToPhysicalPixels,
   setWindowPosition,
   resetMainWindowPosition,
   getMainMonitorRect,
@@ -1251,12 +1251,12 @@ async function applyPluginWindowSize(size: ViewSize, reposition: boolean, animat
  */
 function pinPluginBoxHeight(height: number): void {
   if (!Number.isFinite(height) || height <= 0) return;
-  // ceil 吸附缩放网格而非简单取整：小数高度会把下边框逐边取整吃薄（见
-  // window-snap.ts）；与下发的窗口高度（setMainWindowViewSize/applyWindowSize
-  // 的 ceil 口径）一致，盒子与窗口同帧对齐。
+  // 高度取整到设备像素（不是缩放网格）：与下发窗口高度的口径一致
+  // （见 snapHeightToPhysicalPixels），盒子与窗口同帧对齐；网格吸附会在
+  // 120% 缩放下把 48 抬到 50，露白底。
   document
     .getElementById("my_search_box")
-    ?.style.setProperty("--plugin-view-height", `${snapHeightToScaleGrid(height)}px`);
+    ?.style.setProperty("--plugin-view-height", `${snapHeightToPhysicalPixels(height)}px`);
 }
 
 /** 解除主动预钉（清空变量，退回 `height:100%` 逐帧跟随视口；过渡动画用） */
@@ -1279,10 +1279,10 @@ function syncPluginBoxHeight(): void {
     return;
   }
   const h = window.innerHeight;
-  // 正常路径下 innerHeight 已是吸附后的整数 CSS 像素；这里再吸附一次是防御：
-  // OS 直接拉伸 / DPI 切换瞬间 innerHeight 可能是小数，小数高度会把 #my_search_box
-  // 的下边框逐边取整吃薄（与右边框同一机制，见 lib/window-snap.ts 注释）。
-  if (h > 0) box.style.setProperty("--plugin-view-height", `${snapHeightToScaleGrid(h)}px`);
+  // 正常路径下 innerHeight 已是整数设备像素对应的 CSS 值；这里再取整一次是防御：
+  // OS 直接拉伸 / DPI 切换瞬间 innerHeight 可能是小数，先把小数吸到设备像素网格，
+  // 再交给盒子同帧对齐（口径见 lib/window-snap.ts::snapHeightToPhysicalPixels）。
+  if (h > 0) box.style.setProperty("--plugin-view-height", `${snapHeightToPhysicalPixels(h)}px`);
 }
 
 /** 拖拽中：更新尺寸并实时下发（不 reposition，left/top 固定，纯跟手不跳） */

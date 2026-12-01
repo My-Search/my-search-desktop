@@ -11,7 +11,7 @@ import {
   serializeBindings,
   type ShortcutBinding,
 } from "./shortcut-bindings.ts";
-import { snapToScaleGrid } from "./window-snap.ts";
+import { snapHeightToPhysicalPixels, snapToScaleGrid } from "./window-snap.ts";
 import type {
   HttpRequestOptions,
   ProxyInfo,
@@ -719,9 +719,10 @@ export function flushWindowHeight(): void {
     heightFlushTimer = null;
   }
   if (pendingHeight == null) return;
-  // 高度向上吸附缩放网格（ceil）：小数高度会把下边框逐边取整吃薄（与右边框
-  // 同一机制），ceil 宁可多 1 逻辑像素也不裁内容。宽高吸附口径见 window-snap.ts。
-  const h = snapHeightToScaleGrid(pendingHeight);
+  // 高度取整到整数设备像素（不再吸附缩放网格）：只需保证窗口 ≥ 内容，
+  // 多出的部分 < 1 设备像素；网格吸附会在 120% 缩放下把 48 抬到 50，露出白底。
+  // 宽高取整口径见 window-snap.ts。
+  const h = snapHeightToPhysicalPixels(pendingHeight);
   pendingHeight = null;
   // 插件视图拖拽出的自定义宽度优先：`set_window_height` 会在 Rust 侧按屏幕
   // 分档重算宽度，若继续走它会把用户拖出来的宽度冲掉（见 setWindowWidthOverride）。
@@ -819,17 +820,18 @@ export function snapWidthToPhysicalPixels(width: number, scale?: number): number
 }
 
 /**
- * 把逻辑高度向上吸附到缩放网格（ceil）：小数高度（如 301.333）会把**下边框**
- * 逐边取整吃薄（与右边框同一机制，见 `window-snap.ts`），ceil 宁可多 1 逻辑
- * 像素也不能裁掉内容或下边框。
+ * 把逻辑高度向上取整到「整数设备像素」（**不再**吸附 CSS 网格）。
+ *
+ * 历史实现是吸附缩放网格 + ceil：120% 缩放（k=5）下 48 会被抬到 50，多出的
+ * 2 逻辑像素让 `html/body` 的白底从 `#my_search_box` 下边框下面露出来
+ * （用户反馈的「搜索框下巴」）；自定义缩放（110%/115% 等，k 更大）更明显。
+ * 高度只需要「窗口 ≥ 内容」，取整到设备像素已足够，且多出的部分 < 1 设备像素。
+ * 细节见 `window-snap.ts::snapHeightToPhysicalPixels`。
  *
  * @param height 逻辑高度；非法值（NaN/∞/非正）原样返回，不改变调用方守卫语义
+ * @param scale 缩放系数；缺省取当前 WebView 的 devicePixelRatio
  */
-export function snapHeightToScaleGrid(height: number): number {
-  if (!Number.isFinite(height) || height <= 0) return height;
-  const scale = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-  return snapToScaleGrid(height, scale, "ceil");
-}
+export { snapHeightToPhysicalPixels };
 
 /**
  * 一次下发窗口的**宽 + 高**（逻辑像素），走前端 `getCurrentWindow().setSize()`。
@@ -843,9 +845,9 @@ export async function applyWindowSize(width: number, height: number): Promise<vo
   try {
     const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
     // 宽度吸附缩放网格：避免右边框被逐边取整吃薄（见 snapWidthToPhysicalPixels）。
-    // 高度向上吸附（ceil）：宁可多 1 逻辑像素，也不能让小数高度把下边框裁细。
+    // 高度只取整到设备像素：保证窗口 ≥ 内容即可，见 snapHeightToPhysicalPixels。
     await getCurrentWindow().setSize(
-      new LogicalSize(snapWidthToPhysicalPixels(width), snapHeightToScaleGrid(height))
+      new LogicalSize(snapWidthToPhysicalPixels(width), snapHeightToPhysicalPixels(height))
     );
   } catch (e) {
     console.warn("调整窗口尺寸失败:", e);
@@ -897,10 +899,11 @@ export async function animateWindowSize(
     await invoke("animate_window_size", {
       fromWidth: window.innerWidth,
       fromHeight: window.innerHeight,
-      // 目标宽/高吸附缩放网格：动画终点即窗口定格值，不吸附则右边框/下边框
-      // 被逐边取整吃薄（且 Rust 动画线程对中间帧不做吸附，终点值必须由这里保证）
+      // 目标宽吸附缩放网格、目标高取整到设备像素：动画终点即窗口定格值，
+      // 不吸附则右边框会被逐边取整吃薄（Rust 动画线程对中间帧不做吸附，
+      // 终点值必须由这里保证）；高度只需 ≥ 内容，见 snapHeightToPhysicalPixels。
       toWidth: snapWidthToPhysicalPixels(width),
-      toHeight: snapHeightToScaleGrid(height),
+      toHeight: snapHeightToPhysicalPixels(height),
       durationMs,
     });
   } catch (e) {
@@ -952,15 +955,15 @@ export async function setMainWindowViewSize(
   size: { width: number; height: number } | null
 ): Promise<void> {
   if (!isTauri) return;
-  // 宽/高吸附缩放网格：这个值会被 Rust 侧 show_main_window 原样建窗，不吸附则
-  // 呼出瞬间右边框/下边框就被逐边取整吃薄（见 snapWidthToPhysicalPixels 注释）
+  // 宽吸附缩放网格（右边框等厚），高只取整到设备像素（≥ 内容即可，见
+  // snapHeightToPhysicalPixels）；这个值会被 Rust 侧 show_main_window 原样建窗。
   const width =
     size && Number.isFinite(size.width) && size.width > 0
       ? snapWidthToPhysicalPixels(size.width)
       : null;
   const height =
     size && Number.isFinite(size.height) && size.height > 0
-      ? snapHeightToScaleGrid(size.height)
+      ? snapHeightToPhysicalPixels(size.height)
       : null;
   try {
     await invoke("set_main_window_view_size", { width, height });

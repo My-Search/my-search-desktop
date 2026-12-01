@@ -18,18 +18,18 @@
  * 1.25→4）同时满足两条。无头矩阵验证：150% 下 998/1000/886 四边全 3 设备
  * 像素等厚；999/887 右边框 2、其余 3。
  *
- * 本测试锁死 TS 侧口径（Rust 侧 lib.rs::scale_grid_step 同口径由 cargo test
- * 锁定）：步长查表、round/ceil 两模式、全缩放×全输入的「CSS 整数 + 物理整数」
- * 双整数不变量、非法值原样返回（不改变调用方守卫语义）。
+ * 本测试锁死 TS 侧口径（Rust 侧 lib.rs::scale_grid_step / snap_height_to_physical
+ * 由 cargo test 锁定）：步长查表、round/ceil 两模式、全缩放×全输入的「CSS 整数 +
+ * 物理整数」双整数不变量、**高度只取整到设备像素（不吸附网格）**、非法值原样返回
+ * （不改变调用方守卫语义）。
  *
  * 用法: node test/window-snap.test.mjs
  */
 import assert from "node:assert/strict";
 import process from "node:process";
 
-const { snapToScaleGrid, scaleGridStep, snapWidthToPhysicalPixels } = await import(
-  "../src/lib/window-snap.ts"
-);
+const { snapToScaleGrid, scaleGridStep, snapWidthToPhysicalPixels, snapHeightToPhysicalPixels } =
+  await import("../src/lib/window-snap.ts");
 
 /** 双整数不变量：吸附结果必须是整数 CSS 像素，且 ×缩放是整数设备像素 */
 function assertDualIntegral(value, scale, label) {
@@ -80,7 +80,7 @@ for (const scale of [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3]) {
   }
 }
 
-// ---------- ceil 模式（高度口径：宁多 1 逻辑像素也不裁内容/下边框） ----------
+// ---------- ceil 模式（网格向上取格点；高度已改走设备像素取整，见下） ----------
 assert.equal(snapToScaleGrid(301.333, 1.5, "ceil"), 302);
 assert.equal(snapToScaleGrid(48, 1.5, "ceil"), 48); // 已在格点上不动
 assert.equal(snapToScaleGrid(300.1, 1.25, "ceil"), 304); // k=4 → 上一格 304
@@ -93,6 +93,28 @@ for (const scale of [1, 1.25, 1.5, 1.75, 2]) {
     assert.ok(snapped >= height - 1e-9, `height=${height}@${scale}x ceil 结果 ${snapped} < 原值`);
   }
 }
+
+// ---------- 高度口径：只向上取整到设备像素，不吸附 CSS 网格 ----------
+// 回归：120% 缩放（k=5）下 48 曾被网格 ceil 抬到 50 —— 多出的 2 逻辑像素让
+// html/body 的白底从 #my_search_box 下边框下面露出来（用户反馈的「搜索框下巴」）。
+// 现在 48@1.2 只取整到 58 设备像素（≈48.333 CSS），余量 < 1 设备像素。
+assert.ok(Math.abs(snapHeightToPhysicalPixels(48, 1.2) - 58 / 1.2) < 1e-9);
+assert.ok(snapHeightToPhysicalPixels(48, 1.2) < 50, "48@1.2 不应再被抬到 50");
+assert.equal(snapHeightToPhysicalPixels(48, 1), 48);
+assert.equal(snapHeightToPhysicalPixels(48, 1.25), 48);
+assert.equal(snapHeightToPhysicalPixels(48, 1.5), 48);
+// 任意缩放 × 任意高度：不低于内容（不裁下边框）、多出 < 1 设备像素、物理像素为整数
+for (const scale of [1, 1.1, 1.2, 1.25, 1.5, 1.75, 2]) {
+  for (const h of [48, 116, 301.333, 560]) {
+    const out = snapHeightToPhysicalPixels(h, scale);
+    assert.ok(out >= h - 1e-9, `height=${h}@${scale}x 被裁到 ${out}`);
+    assert.ok(out - h < 1 / scale + 1e-9, `height=${h}@${scale}x 多出超过 1 设备像素：${out}`);
+    const phys = out * scale;
+    assert.ok(Math.abs(phys - Math.round(phys)) < 1e-6, `height=${h}@${scale}x 物理高 ${phys} 不是整数`);
+  }
+}
+assert.equal(snapHeightToPhysicalPixels(Number.NaN), Number.NaN);
+assert.equal(snapHeightToPhysicalPixels(-5), -5);
 
 // ---------- 非法值原样返回（调用方守卫语义不变） ----------
 assert.equal(snapToScaleGrid(Number.NaN, 1.5, "round"), Number.NaN);

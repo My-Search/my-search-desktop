@@ -150,17 +150,22 @@ export function useDetailHeight() {
     // 临时解除固定高度约束，测量盒子真实高度（同一帧内还原，不产生闪烁）
     const prevAppHeight = app ? app.style.height : "";
     const prevBoxHeight = box.style.height;
+    // #my_search_box 带 `min-height: 100%`（让下边框永远贴窗口底边，见 style.css），
+    // 不解除它时 offsetHeight 恒等于窗口高度，窗口就再也缩不回去。
+    const prevBoxMinHeight = box.style.minHeight;
     const prevViewHeight = view ? view.style.height : "";
     const prevFlex = textView.style.flex;
     const prevHeight = textView.style.height;
     if (app) app.style.height = "auto";
     box.style.height = "auto";
+    box.style.minHeight = "0";
     if (view) view.style.height = "auto";
     textView.style.flex = "0 0 auto";
     textView.style.height = "auto";
     const measuredBoxHeight = box.offsetHeight;
     if (app) app.style.height = prevAppHeight;
     box.style.height = prevBoxHeight;
+    box.style.minHeight = prevBoxMinHeight;
     if (view) view.style.height = prevViewHeight;
     textView.style.flex = prevFlex;
     textView.style.height = prevHeight;

@@ -2335,11 +2335,14 @@ fn box_width_ratio(screen_w: f64) -> f64 {
 /// 最简分数分母给出：1.5→2、1.25→4、1.75→4、整数缩放→1）。前端 TS 侧同口径
 /// 实现（`src/lib/window-snap.ts`），两侧保证同一数值。
 ///
-/// `mode = Round` 取最近格点（宽度用，偏差对称）；`Ceil` 向上取格点（高度用，
-/// 宁可多 1 逻辑像素也不能把内容或下边框裁薄）。
+/// `mode = Round` 取最近格点（宽度用，偏差对称）；`Ceil` 向上取格点（保留给
+/// 宽度类场景与单测）。**高度已不走网格吸附**：改为按设备像素取整，见
+/// [`snap_height_to_physical`]（网格吸附会把 48 在 120% 缩放下抬到 50、露出白底）。
 #[derive(Clone, Copy, PartialEq)]
 enum SnapMode {
     Round,
+    /// 仅单测保留：生产代码已无向上吸附网格的高度路径（见 `snap_height_to_physical`）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Ceil,
 }
 
@@ -2383,6 +2386,25 @@ fn snap_to_physical_pixels(logical: f64, scale: f64) -> f64 {
     snap_to_scale_grid(logical, scale, SnapMode::Round)
 }
 
+/// 高度取整到「整数设备像素」（向上），**不**吸附 CSS 网格。
+///
+/// 高度与宽度的诉求不同：宽度吸附网格是为了让 `#my_search_box` 贴视口右缘的
+/// 右边框不被逐边取整吃薄；高度这边窗口只要 **≥** 盒子高度，下边框就不会被裁。
+/// 若高度也吸附网格，120% 缩放（k=5）下 48 会被抬到 50 —— 多出的 2 逻辑像素
+/// 让 `html/body` 的白底从盒子的下边框下面露出来（用户反馈的「搜索框下巴」），
+/// 自定义缩放（110%/115% 等，k 更大）还会更严重。
+///
+/// 取整到设备像素后多出的部分 < 1 设备像素（120% 下约 0.33 CSS px），配合前端
+/// `#my_search_box { min-height: 100% }` 落在盒子内部，任何缩放下都不露白。
+/// 与前端 `snapHeightToPhysicalPixels` 同口径。
+fn snap_height_to_physical(logical: f64, scale: f64) -> f64 {
+    if !logical.is_finite() || logical <= 0.0 {
+        return logical;
+    }
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    (logical * s).ceil() / s
+}
+
 /// 计算主窗口目标宽度（逻辑像素）：按原脚本分档取屏幕占比，
 /// 并限制在 [320px, 屏幕宽度 90%] 内。
 ///
@@ -2414,10 +2436,10 @@ fn window_width_for(window: &tauri::WebviewWindow) -> f64 {
 fn set_window_height(app: tauri::AppHandle, height: f64) {
     if let Some(window) = app.get_webview_window("main") {
         let width = window_width_for(&window);
-        // 高度向上吸附缩放网格（ceil）：小数高度会把下边框逐边取整吃薄
-        // （与右边框同一机制，见 snap_to_scale_grid），ceil 宁多 1 逻辑像素不裁内容
+        // 高度取整到整数设备像素（不吸附缩放网格）：保证窗口 ≥ 内容即可，
+        // 网格吸附会在 120% 缩放下把 48 抬到 50、露出白底（见 snap_height_to_physical）。
         let scale = window.scale_factor().unwrap_or(1.0);
-        let height = snap_to_scale_grid(height, scale, SnapMode::Ceil);
+        let height = snap_height_to_physical(height, scale);
         let _ = window.set_size(tauri::LogicalSize::new(width, height));
     }
 }
@@ -2442,9 +2464,10 @@ fn get_default_window_width(app: tauri::AppHandle) -> f64 {
 /// 两个参数都可为 null：任一为空/非法即视为「退出插件自定义尺寸」，整体清除。
 #[tauri::command]
 fn set_main_window_view_size(app: tauri::AppHandle, width: Option<f64>, height: Option<f64>) {
-    // 登记/清除都吸附到缩放网格：show_main_window 会按这里的值原样建窗，
-    // 不吸附则呼出瞬间右边框/下边框就被逐边取整吃薄（见 snap_to_scale_grid）。
-    // 宽 round、高 ceil（与前端 setMainWindowViewSize 同口径）。
+    // 登记/清除都要取整：show_main_window 会按这里的值原样建窗，不取整则呼出
+    // 瞬间右边框就被逐边取整吃薄。宽吸附缩放网格（round，见 snap_to_scale_grid）、
+    // 高只取整到设备像素（≥ 内容即可，见 snap_height_to_physical）；
+    // 与前端 setMainWindowViewSize 同口径。
     let size = match (width, height) {
         (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => {
             let scale = app
@@ -2454,7 +2477,7 @@ fn set_main_window_view_size(app: tauri::AppHandle, width: Option<f64>, height: 
                 .unwrap_or(1.0);
             Some((
                 snap_to_scale_grid(w, scale, SnapMode::Round),
-                snap_to_scale_grid(h, scale, SnapMode::Ceil),
+                snap_height_to_physical(h, scale),
             ))
         }
         _ => None,
@@ -2500,10 +2523,10 @@ fn animate_window_size(
     to_height: f64,
     duration_ms: f64,
 ) {
-    // 目标非法直接忽略（与前端守卫一致）。目标值由前端吸附后下发（tauri-bridge
-    // 的 animateWindowSize），这里再兜底吸附一次：前端可能缺吸附逻辑（旧版本页面），
-    // 中间帧不做吸附（逐帧小步本来就在半像素上游走），但**终点帧必须落在网格上**，
-    // 否则动画结束瞬间右边框/下边框被逐边取整吃薄。
+    // 目标非法直接忽略（与前端守卫一致）。目标值由前端取整后下发（tauri-bridge
+    // 的 animateWindowSize），这里再兜底取整一次：前端可能缺取整逻辑（旧版本页面），
+    // 中间帧不做取整（逐帧小步本来就在半像素上游走），但**终点帧必须落在设备像素上**，
+    // 否则动画结束瞬间右边框被逐边取整吃薄、高度余量露白（见 snap_height_to_physical）。
     if !to_width.is_finite() || !to_height.is_finite() || to_width <= 0.0 || to_height <= 0.0 {
         return;
     }
@@ -2513,7 +2536,7 @@ fn animate_window_size(
         .filter(|s| *s > 0.0)
         .unwrap_or(1.0);
     let to_width = snap_to_scale_grid(to_width, scale, SnapMode::Round);
-    let to_height = snap_to_scale_grid(to_height, scale, SnapMode::Ceil);
+    let to_height = snap_height_to_physical(to_height, scale);
     // 领取新令牌：旧动画线程会在下一帧发现令牌不匹配而自行退出
     let token = WINDOW_ANIM_TOKEN.fetch_add(1, Ordering::SeqCst) + 1;
     let start_w = if from_width.is_finite() && from_width > 0.0 {
@@ -2568,7 +2591,8 @@ pub(crate) fn collapse_and_hide(window: &tauri::WebviewWindow) {
 /// 把主窗口收回到搜索框高度（隐藏时调用，避免下次呼出残留上次的高窗口）
 fn collapse_main_window(window: &tauri::WebviewWindow) {
     let width = window_width_for(window);
-    // 48 为整数逻辑像素，任何缩放下 k×48×scale 都是整数设备像素，无需吸附
+    // 48 是逻辑像素，不吸附缩放网格：设备像素取整后与 48 的偏差 < 1 设备像素，
+    // 由前端 `#my_search_box { min-height: 100% }` 吸收，不会露出白底。
     let _ = window.set_size(tauri::LogicalSize::new(width, COLLAPSED_WINDOW_HEIGHT));
 }
 
@@ -5661,6 +5685,43 @@ mod tests {
         assert_eq!(snap_to_scale_grid(998.4, 0.0, SnapMode::Round), 998.0);
         // NaN 原样返回（调用方守卫语义不变）
         assert!(snap_to_scale_grid(f64::NAN, 1.5, SnapMode::Round).is_nan());
+    }
+
+    /// 高度取整口径：只向上取整到设备像素，**不**吸附 CSS 网格。
+    ///
+    /// 回归点：120% 缩放（k=5）下 48 曾被网格 ceil 抬到 50，多出的 2 逻辑像素
+    /// 让 html/body 的白底露在 `#my_search_box` 下边框下面（「搜索框下巴」）。
+    #[test]
+    fn snap_height_rounds_to_device_pixels_only() {
+        use super::snap_height_to_physical;
+        let h = snap_height_to_physical(48.0, 1.2);
+        assert!(
+            (h - 58.0 / 1.2).abs() < 1e-9,
+            "48@1.2 应只取整到设备像素（58/1.2≈48.333），实得 {h}"
+        );
+        assert!(h < 50.0, "48@1.2 不应再被抬到 50（网格吸附的老行为）");
+        // 常见缩放本来就落在设备像素上，保持不变
+        assert_eq!(snap_height_to_physical(48.0, 1.0), 48.0);
+        assert_eq!(snap_height_to_physical(48.0, 1.25), 48.0);
+        assert_eq!(snap_height_to_physical(48.0, 1.5), 48.0);
+        // 任意缩放/高度：不低于内容（不能裁掉下边框），且物理像素为整数
+        for scale in [1.0, 1.1, 1.2, 1.25, 1.5, 1.75, 2.0] {
+            for v in [48.0, 116.0, 301.333, 560.0] {
+                let out = snap_height_to_physical(v, scale);
+                assert!(out >= v - 1e-9, "{v}@{scale} 被裁到 {out}");
+                let phys = out * scale;
+                assert!(
+                    (phys - phys.round()).abs() < 1e-6,
+                    "{v}@{scale} 取整后物理高 {phys} 不是整数"
+                );
+                assert!(
+                    out - v < 1.0 / scale + 1e-9,
+                    "{v}@{scale} 多出超过 1 设备像素：{out}"
+                );
+            }
+        }
+        // 非法输入原样返回（调用方守卫语义不变）
+        assert!(snap_height_to_physical(f64::NAN, 1.2).is_nan());
     }
 
     fn jsdelivr(url: &str) -> Option<String> {

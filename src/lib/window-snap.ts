@@ -79,6 +79,35 @@ export function snapToScaleGrid(
   return snapped * k;
 }
 
+/**
+ * 把逻辑**高度**向上取整到「整数设备像素」，**不**吸附 CSS 网格。
+ *
+ * 高度与宽度的诉求不同：
+ *   - 宽度吸附网格是为了让 `#my_search_box` 的左右边框落在整数设备像素上，
+ *     否则贴视口右缘的右边框会被逐边取整吃薄（见本文件顶部注释）；
+ *   - 高度这边盒子是「2 + 44 + 2 = 48」的内容高度，窗口只要 **≥** 盒子高度，
+ *     下边框就不会被裁。若也吸附网格，120% 缩放（k=5）下 48 会被抬到 50 ——
+ *     多出的 2 逻辑像素让 `html/body` 的白底从下边框下面露出来，也就是用户
+ *     反馈的「搜索框下巴」；自定义缩放（110%/115% 等，k 更大）还会更严重。
+ *
+ * 改为只按设备像素向上取整后，窗口比内容多出的部分 < 1 设备像素（120% 下
+ * 约 0.33 CSS px），再配合 `#my_search_box { min-height: 100% }` 让这点余量
+ * 落在盒子内部，任何缩放下下边框都贴着窗口底边、不会露白。
+ *
+ * @param height 逻辑高度；非法值（NaN/∞/非正）原样返回，不改变调用方守卫语义
+ * @param scale 缩放系数；缺省取当前 WebView 的 devicePixelRatio
+ */
+export function snapHeightToPhysicalPixels(height: number, scale?: number): number {
+  if (!Number.isFinite(height) || height <= 0) return height;
+  const s =
+    Number.isFinite(scale) && (scale as number) > 0
+      ? (scale as number)
+      : typeof window !== "undefined"
+        ? window.devicePixelRatio || 1
+        : 1;
+  return Math.ceil(height * s) / s;
+}
+
 /** 兼容旧名：宽度吸附（round 模式）。旧实现只吸附整数设备像素，本版升级为网格吸附。 */
 export function snapWidthToPhysicalPixels(width: number, scale?: number): number {
   if (!Number.isFinite(width) || width <= 0) return width;
