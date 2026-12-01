@@ -13,8 +13,8 @@
          目标容器的原有子节点；若放在内部，mount 时骨架屏即被顶替，后续
          getElementById 永远返回 null，导致骨架屏永远无法移除。 -->
     <div id="ms-skeleton" style="position:absolute;inset:0;z-index:9999;background:#fff;">
-      <div style="border:2px solid #cecece;box-sizing:border-box;background:#fff;width:100%;min-height:100%;">
-        <div style="display:flex;align-items:center;height:44px;padding:0 10px;">
+      <div style="border:var(--frame-border, 2px) solid #cecece;box-sizing:border-box;background:#fff;width:100%;min-height:100%;">
+        <div style="display:flex;align-items:center;height:calc(48px - 2 * var(--frame-border, 2px));padding:0 10px;">
           <input disabled placeholder="我的搜索" autocomplete="off" spellcheck="false" style="flex:1;height:100%;border:none;outline:none;font-size:15px;background:transparent;color:#757575;padding:0;margin:0;-webkit-app-region:no-drag;">
           <div style="width:25px;height:25px;margin:0 4px 0 0;background:#e0e0e0;border-radius:50%;-webkit-app-region:no-drag;"></div>
         </div>
@@ -26,6 +26,14 @@
       // 早期版本直接比较裸字符串（raw === "dark" 永假），导致强制主题时
       // 首帧既不挂主题类、也不适配骨架屏底色。
       (function () {
+        try {
+          // 边框厚度：按「≥2 的整数设备像素」换算成 CSS 像素（与 src/lib/frame-border.ts
+          // 同口径）。必须在首帧前写入，否则骨架屏会先按 2px 画一帧（120%/130% 缩放下
+          // 明显偏细）。Vue 挂载后由模块里的 watchFrameBorder 继续维护。
+          var dpr = window.devicePixelRatio || 1;
+          var frameDevice = Math.max(2, Math.ceil(2 * dpr - 1e-6));
+          document.documentElement.style.setProperty("--frame-border", frameDevice / dpr + "px");
+        } catch (e) {}
         try {
           var theme = "system";
           var raw = localStorage.getItem("my-search-desktop:theme");

@@ -230,6 +230,16 @@ if (Math.abs(geom.height - geom.innerH) > 1) {
   fail(`❌ 盒子高 ${geom.height} 与视口高 ${geom.innerH} 不一致`);
 }
 
+// 边框必须是整数设备像素（120%/130% 下 Chromium 会把 2px 向下取整成 2 设备像素，
+// 比 150% 的 3 设备像素细一截，看起来「边框不明显」；见 src/lib/frame-border.ts）
+const borderPhys = parseFloat(geom.borderBottom) * geom.dpr;
+if (Math.abs(borderPhys - Math.round(borderPhys)) > 1e-6) {
+  fail(`❌ 边框不是整数设备像素：${geom.borderBottom} × ${geom.dpr} = ${borderPhys}`);
+}
+if (Math.round(borderPhys) < 2) {
+  fail(`❌ 边框只有 ${borderPhys} 设备像素，过细`);
+}
+
 // ---------- 视觉契约：截图最底一行必须是边框色，不能是页面底色（白/深底） ----------
 const physW = Math.round(geom.innerW * SCALE);
 const physH = Math.round(geom.innerH * SCALE);

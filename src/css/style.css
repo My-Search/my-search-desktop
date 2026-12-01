@@ -27,8 +27,12 @@ html, body {
    原版布局对外部容器尺寸零依赖，视口滞后时内容只是暂不重排，不会出现错位空白。 */
 #my_search_box {
   position: relative;
-  /* 还原脚本：2px 灰边框、直角（无圆角、无阴影） */
-  border: 2px solid #cecece;
+  /* 还原脚本：灰边框、直角（无圆角、无阴影）。
+     宽度不写死 2px：Chromium 会把 CSS 边框宽度向下取整到设备像素，2px 在
+     120%/130% 缩放下只画出 2 设备像素（150% 才有 3），看起来比 Win11 细一截；
+     由 `src/lib/frame-border.ts` 换算成「≥2 的整数设备像素」写入 --frame-border，
+     四边等厚、无半像素。未注入时退回 2px（100% 缩放的原始观感）。 */
+  border: var(--frame-border, 2px) solid #cecece;
   box-sizing: border-box;
   background: #ffffff;
   width: 100%;
@@ -68,8 +72,10 @@ html, body {
 
 /* ========== 搜索框（还原 #searchBox） ========== */
 #searchBox {
-  /* 单行：48px 容器 = 上下 2px 灰边框 + 44px 搜索行（避免下边框被裁） */
-  height: 44px;
+  /* 单行：48px 容器 = 上下两条灰边框 + 搜索行（避免下边框被裁）。
+     边框厚度随 DPI 变化（--frame-border，见 frame-border.ts），这里把省下的
+     厚度还给容器：外层始终 48px，内容永远不会把边框顶出窗口底边。 */
+  height: calc(48px - 2 * var(--frame-border, 2px));
   background: #ffffff;
   padding: 0 10px;
   box-sizing: border-box;

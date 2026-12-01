@@ -14,6 +14,7 @@ import "./css/style.css";
 import { createApp } from "vue";
 import App from "./windows/search/App.vue";
 import { initTheme, setThemeReporter } from "./lib/theme";
+import { watchFrameBorder } from "./lib/frame-border.ts";
 import { setThemeOverrideReporter } from "./lib/theme-override";
 import { applyAppTheme } from "./lib/tauri-bridge";
 
@@ -27,6 +28,9 @@ window.addEventListener("unhandledrejection", (event) => {
 
 // 初始化主题（在 Vue 挂载前应用，避免首帧闪烁）
 initTheme();
+
+// 搜索框边框按「整设备像素」绘制（120%/130% 等自定义缩放下不再比 150% 细一截）
+watchFrameBorder();
 
 // 上报主题偏好（含 system）与已解析的深浅色到 Rust 原生层：同步主窗口原生底色，
 // 避免窗口增大/重新合成时露出白色底（搜索结果时闪白）。回调即注册时立即触发一次，

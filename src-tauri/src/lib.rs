@@ -661,7 +661,8 @@ fn show_main_window(app: &tauri::AppHandle) {
             }
             None => {
                 let width = target_window_width(&monitor);
-                let _ = window.set_size(tauri::LogicalSize::new(width, COLLAPSED_WINDOW_HEIGHT));
+                let height = snap_height_to_physical(COLLAPSED_WINDOW_HEIGHT, monitor.scale_factor());
+                let _ = window.set_size(tauri::LogicalSize::new(width, height));
                 position_window_top_center(&window, &monitor, width);
             }
         }
@@ -2591,9 +2592,11 @@ pub(crate) fn collapse_and_hide(window: &tauri::WebviewWindow) {
 /// 把主窗口收回到搜索框高度（隐藏时调用，避免下次呼出残留上次的高窗口）
 fn collapse_main_window(window: &tauri::WebviewWindow) {
     let width = window_width_for(window);
-    // 48 是逻辑像素，不吸附缩放网格：设备像素取整后与 48 的偏差 < 1 设备像素，
-    // 由前端 `#my_search_box { min-height: 100% }` 吸收，不会露出白底。
-    let _ = window.set_size(tauri::LogicalSize::new(width, COLLAPSED_WINDOW_HEIGHT));
+    // 高度取整到整数设备像素：48 CSS 在 130% 下是 62.4 设备像素，系统若向下取整
+    // 成 62，盒子的最后 0.4 设备像素（正是下边框）会被窗口底边裁掉，四条边就不等厚了。
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let height = snap_height_to_physical(COLLAPSED_WINDOW_HEIGHT, scale);
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
 }
 
 /// 把主窗口位置复位到常态（水平居中 + 顶部约屏高 22%），并把宽度复位成屏幕分档。
@@ -4549,7 +4552,9 @@ pub fn run() {
                 // 初始定宽与定位（尚未显示，真正呼出时会按当时所在屏幕再算一次）
                 if let Some(monitor) = target_monitor(&main) {
                     let width = target_window_width(&monitor);
-                    let _ = main.set_size(tauri::LogicalSize::new(width, COLLAPSED_WINDOW_HEIGHT));
+                    // 高度同样取整到整数设备像素，避免首帧就被窗口底边裁掉半条下边框
+                    let height = snap_height_to_physical(COLLAPSED_WINDOW_HEIGHT, monitor.scale_factor());
+                    let _ = main.set_size(tauri::LogicalSize::new(width, height));
                     position_window_top_center(&main, &monitor, width);
                 }
             }
