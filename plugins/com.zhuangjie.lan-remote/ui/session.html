@@ -1,0 +1,59 @@
+<div id="session" class="lr-session">
+  <svg class="lr-session-sprite" aria-hidden="true">
+    <symbol id="s-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+    <symbol id="s-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.4"/><path d="M8 10V7.5a4 4 0 1 1 8 0V10"/></symbol>
+    <symbol id="s-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></symbol>
+    <symbol id="s-exit" viewBox="0 0 24 24"><path d="M9 4h-5v5M15 4h5v5M9 20h-5v-5M15 20h5v-5"/></symbol>
+    <symbol id="s-power" viewBox="0 0 24 24"><path d="M12 3v9M6.4 6.6a8 8 0 1 0 11.2 0"/></symbol>
+    <symbol id="s-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7 14h10"/></symbol>
+    <symbol id="s-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  </svg>
+
+  <header class="s-bar">
+    <div class="s-brand">
+      <div class="s-brand-mark"><img src="icon.svg" alt="" /></div>
+      <div class="s-brand-text">
+        <strong id="s-peer">正在连接…</strong>
+        <span><i class="s-dot" id="s-dot"></i><b id="s-state">建立加密通道</b><em id="s-host"></em></span>
+      </div>
+    </div>
+
+    <div class="s-stats">
+      <span class="s-stat"><svg><use href="#s-lock"></use></svg><b id="s-encrypted">AES-256-GCM</b></span>
+      <span class="s-stat"><svg><use href="#s-monitor"></use></svg><b id="s-resolution">—</b></span>
+      <span class="s-stat hint"><svg><use href="#s-keyboard"></use></svg><b>键盘已捕获</b></span>
+    </div>
+
+    <div class="s-actions">
+      <button type="button" class="s-btn" id="s-fullscreen" title="全屏（F11）"><svg><use href="#s-expand"></use></svg><span>全屏</span></button>
+      <button type="button" class="s-btn danger" id="s-disconnect" title="断开远控"><svg><use href="#s-power"></use></svg><span>断开</span></button>
+    </div>
+  </header>
+
+  <main class="s-stage" id="s-stage">
+    <div class="s-canvas-wrap" id="s-wrap">
+      <img id="s-stream" class="s-stream" alt="远程桌面画面" draggable="false" />
+      <div class="s-cursor" id="s-cursor" hidden></div>
+    </div>
+
+    <div class="s-overlay" id="s-overlay">
+      <div class="s-overlay-card">
+        <div class="s-spinner" id="s-spinner"></div>
+        <h2 id="s-overlay-title">正在建立远控会话</h2>
+        <p id="s-overlay-desc">正在与对方协商加密密钥并请求画面…</p>
+        <div class="s-overlay-actions" id="s-overlay-actions" hidden>
+          <button type="button" class="s-btn primary" id="s-retry">重试</button>
+          <button type="button" class="s-btn" id="s-close">关闭窗口</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="s-foot">
+    <span><i class="s-dot ok"></i>画面与键鼠事件均经端到端加密</span>
+    <span class="s-foot-hint">点击画面后可直接操作对方桌面 · Esc 退出全屏</span>
+    <span id="s-session-id">—</span>
+  </footer>
+
+  <div class="s-toast" id="s-toast" hidden></div>
+</div>

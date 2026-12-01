@@ -1,0 +1,122 @@
+/** 远控会话窗口视觉预览：静态帧 + stub 后台，截图检查沉浸式布局。 */
+import { createServer } from "node:http";
+import { readFile, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const sessionHtml = await readFile(path.join(root, "ui", "session.html"), "utf8");
+const frame = await readFile(path.join(root, "test", "helper-frame.jpg"));
+const sessionCss = await readFile(path.join(root, "ui", "session.css"), "utf8");
+const sessionJs = await readFile(path.join(root, "ui", "session.js"), "utf8");
+
+const harness = String.raw`
+window.__ready = false;
+var ms = {
+  backend: {
+    call: function (method, params) {
+      if (method === "remote.sessionInfo") return Promise.resolve({
+        ok: true, sessionId: "demo-session-001", peerName: "工作室台式机",
+        host: "192.168.1.8", port: 45931, screen: { width: 1280, height: 720 },
+        streamUrl: "/frame.jpg", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
+      });
+      return Promise.resolve({ ok: true });
+    },
+    onNotification: function () { return function () {}; }
+  },
+  ui: {}
+};
+(async function(){
+  var code = await (await fetch("/ui/session.js")).text();
+  var run = new Function("ms", "env", "plugin", "host", "keyword", "inputValue", "onSubKeyword", "md2html", "openExternal", code);
+  run(ms, {}, { id: "com.zhuangjie.lan-remote" }, document.getElementById("plugin-window-root"), "", "", function(){}, function(x){return x;}, function(){});
+  window.__ready = true;
+})();
+`;
+
+const html = `<!doctype html><html><head><meta charset="utf-8"><style>${sessionCss}</style></head>
+<body style="margin:0;background:#05070c"><div id="plugin-window-root">${sessionHtml}</div>
+<script src="/harness.js"></script></body></html>`;
+
+const server = createServer(async (req, res) => {
+  try {
+    const u = decodeURIComponent((req.url || "/").split("?")[0]);
+    if (u === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(html); return; }
+    if (u === "/harness.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); res.end(harness); return; }
+    if (u === "/ui/session.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); res.end(sessionJs); return; }
+    if (u === "/frame.jpg") { res.writeHead(200, { "Content-Type": "image/jpeg" }); res.end(frame); return; }
+    if (u === "/input" || u === "/state") { res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"ok":true}'); return; }
+    res.writeHead(404).end("not found");
+  } catch { res.writeHead(500).end("error"); }
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const candidates = [
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+];
+const bin = candidates.find((p) => existsSync(p));
+if (!bin) { console.log("未找到浏览器"); server.close(); process.exit(0); }
+
+const userDir = path.join(root, "test", "_chrome-profile-lan-remote-session");
+const chrome = spawn(bin, [
+  "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+  "--remote-debugging-port=0", `--user-data-dir=${userDir}`, "about:blank",
+], { stdio: ["ignore", "ignore", "pipe"] });
+const wsUrl = await new Promise((resolve, reject) => {
+  let buf = ""; const timer = setTimeout(() => reject(new Error("浏览器启动超时")), 20000);
+  chrome.stderr.on("data", (d) => {
+    buf += d.toString();
+    const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+    if (m) { clearTimeout(timer); resolve(m[1]); }
+  });
+});
+const ws = new WebSocket(wsUrl);
+await new Promise((r) => (ws.onopen = r));
+let seq = 0; const pending = new Map(); const errors = [];
+ws.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+  if (msg.method === "Runtime.exceptionThrown") errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+};
+function S(method, params = {}, sessionId) {
+  return new Promise((resolve) => {
+    const id = ++seq; pending.set(id, resolve);
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+}
+const targets = await S("Target.getTargets");
+const page = targets.result.targetInfos.find((t) => t.type === "page");
+const { result: { sessionId } } = await S("Target.attachToTarget", { targetId: page.targetId, flatten: true });
+await S("Runtime.enable", {}, sessionId);
+await S("Page.enable", {}, sessionId);
+await S("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+async function ev(expression, awaitPromise = true) {
+  const r = await S("Runtime.evaluate", { expression, returnByValue: true, awaitPromise }, sessionId);
+  if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "evaluate failed");
+  return r.result.result.value;
+}
+async function waitFor(expr, timeout = 4000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await ev(expr)) return;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  throw new Error("等待超时: " + expr);
+}
+await S("Page.navigate", { url: base + "/" }, sessionId);
+await waitFor("window.__ready === true");
+await new Promise((r) => setTimeout(r, 500));
+const shot = await S("Page.captureScreenshot", { format: "png" }, sessionId);
+await writeFile(path.join(root, "test", "_shot-lan-remote-session.png"), Buffer.from(shot.result.data, "base64"));
+console.log("errors", errors);
+console.log("overlay hidden", await ev("document.getElementById('s-overlay').hidden"));
+console.log("resolution", await ev("document.getElementById('s-resolution').textContent"));
+chrome.kill();
+server.close();
+process.exit(0);

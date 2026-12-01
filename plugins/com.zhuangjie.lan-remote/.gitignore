@@ -1,0 +1,9 @@
+# Rust 构建产物与运行数据
+native/target/
+.data/
+*.log
+
+# 测试运行生成的临时数据与截图
+test/.tmp-*/
+test/_shot-*.png
+test/helper-frame.jpg

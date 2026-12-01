@@ -1,0 +1,129 @@
+# 局域网远控（com.zhuangjie.lan-remote）
+
+Windows 局域网内的远程桌面插件：同一网段内输入对方的**控制码 + 临时/固定密码**即可查看并控制桌面。适合家庭、实验室、办公室内网使用，不经过公网服务器。
+
+## 功能
+
+- 控制码：9 位数字（末位 Luhn 校验，展示为 `123 456 789`），可一键更换。
+- 双密码：
+  - **临时密码**：8 位、32 字符易读字符集，默认每 30 分钟自动轮换；被控端可手动更换。
+  - **固定密码**：8–32 位，自己设置后长期使用；被控端可随时改。
+- 发现与连接：UDP 组播自动发现在线设备；也可手动输入 `IP + 端口 + 控制码`。
+- 历史设备：连接成功后自动记录，显示在线/离线，点击即连。
+- 临时密码变更：查看端用历史派生凭据先尝试；对方轮换后返回 `E_PASSWORD_STALE`，界面会弹窗要求输入新临时密码并更新历史凭据。
+- 端到端加密：Ed25519 身份签名 + X25519 ECDH + HKDF-SHA256 双向密钥 + AES-256-GCM；控制码和密码不落在网络明文里。
+- 安全审计：记录连接、认证失败、密码变更、断开等事件；支持清空。
+- 远程画面：Rust 辅助进程优先 Windows Graphics Capture（WGC），失败回退 GDI；JPEG/MJPEG 传输，实测 1280×720 约 18–20 fps。若 WebView 拦截本机 MJPEG，会话窗口会自动切到宿主 JSON-RPC 取帧的兼容通道，键鼠输入也同步切到 RPC。
+- 键鼠注入：Windows `SendInput`，支持移动、左右/中键、滚轮、常用按键与组合键。
+- 主面板：左侧导航 + 右侧工作区（远程控制 / 设备列表 / 安全日志 / 设置），远控为独立沉浸式窗口。
+
+## 安装
+
+### 方式 A：安装 `.mspp`（推荐）
+
+1. 在应用「设置 → 插件」中安装 `dist/com.zhuangjie.lan-remote-1.0.0.mspp`。
+2. 搜索「远控」或「局域网远控」打开插件。
+3. 首次使用会请求 `ui.inlay`、`ui.window`、`ui.notify`、`backend.spawn` 权限，请允许。
+
+### 方式 B：开发期从目录挂载
+
+在应用「设置 → 插件 → 从目录挂载」选择本目录 `plugins/com.zhuangjie.lan-remote`。
+
+## 使用
+
+两台 Windows 电脑都安装插件，并处于同一局域网。
+
+1. 两台都打开「局域网远控」，在首页打开「允许控制本设备」。
+2. 被控端记下首页的**控制码**和**临时密码**（或提前在设置里设好固定密码）。
+3. 查看端在「连接到远程设备」输入对方 IP、端口（默认 `45931`）、控制码和密码，点「立即连接」。
+4. 连接成功后弹出远控窗口，可查看画面并操作鼠标键盘。
+5. 之后可直接在「最近连接」或「设备列表」点历史设备：
+   - 固定密码/临时密码未变：一键连接；
+   - 临时密码已轮换：提示重新输入新密码。
+6. 如果不在同一网段或 UDP 发现被防火墙拦截，仍可手动填 IP 直连。
+
+### 网络与防火墙
+
+- TCP `45931`：控制通道（可改）。
+- UDP `45930`：组播发现 `239.255.77.89`（可改）。
+- 首次启动如 Windows 防火墙弹窗，请允许 Node.js 在**专用网络**通信。
+- 仅限局域网使用；不要直接把端口映射到公网。需要公网访问请叠加 VPN/WireGuard/Tailscale 等。
+
+## 安全说明
+
+- 密码不会明文保存到历史：历史保存的是 `scrypt` 派生密钥，再用 Windows DPAPI 加密；临时密码轮换后旧密钥自然失效。
+- 被控端身份用 Ed25519 私钥签名，查看端会 pin 首次见到的 `identityPub`；身份变化会报 `E_IDENTITY_CHANGED`。
+- 每次会话的 AES-GCM 收发密钥按方向分开派生，避免 nonce 复用。
+- 认证失败有按 IP 限流（60 秒 6 次），失败会写审计。
+- 当前版本只有「允许控制本设备」总开关，没有每次连接的人工确认/守护条；在不可信环境使用时请保持临时密码短周期轮换，或只在可信局域网开启。
+- 远控端可看到对方桌面内容，请只在授权设备上使用。
+
+## 目录
+
+```text
+plugins/com.zhuangjie.lan-remote/
+├─ plugin.json / meta.json / icon.svg
+├─ backend/                 Node 常驻后台（stdio JSON-RPC）
+│  ├─ index.mjs             生命周期、RPC、通知、历史/审计
+│  ├─ config.mjs            配置、身份、历史、审计
+│  ├─ codes.mjs             控制码/临时密码/scrypt
+│  ├─ wire.mjs              外层帧 + AES-GCM
+│  ├─ auth.mjs              Ed25519/X25519/HKDF
+│  ├─ discovery.mjs         UDP 组播发现
+│  ├─ server.mjs            被控端 TCP 服务
+│  ├─ client.mjs            查看端连接
+│  ├─ hub.mjs               本机 MJPEG/输入 HTTP
+│  ├─ helper.mjs            Rust helper stdio 客户端
+│  └─ bin/ms-remote-agent.exe
+├─ native/                  Rust 辅助进程
+│  └─ src/{main,capture,wgc,input,vault}.rs
+├─ ui/                      主面板与远控窗口
+└─ test/                    冒烟、认证、联调、UI 预览
+```
+
+## 构建 Rust 辅助进程
+
+需要 Rust 工具链与 MSVC：
+
+```powershell
+cd plugins/com.zhuangjie.lan-remote/native
+cargo build --release
+Copy-Item target/release/ms-remote-agent.exe ../backend/bin/ms-remote-agent.exe -Force
+```
+
+## 测试
+
+```powershell
+cd plugins/com.zhuangjie.lan-remote
+node test/helper-smoke.mjs
+node test/helper-fps.mjs
+node test/auth-scenarios.mjs
+node test/integration.mjs
+node test/session-live.mjs
+node test/ui-preview.mjs
+node test/session-preview.mjs
+```
+
+- `auth-scenarios`：固定密码、DPAPI 免密重连、临时密码未轮换免密重连、轮换后 `E_PASSWORD_STALE`、新密码连接、错误密码。
+- `integration`：双后台实例认证、MJPEG 首包、鼠标注入、断开通知。
+- `session-live`：真实后台 + 浏览器加载 `session.html`，验证 MJPEG、跨端口 POST 输入，以及模拟 MJPEG 不可达时自动切 JSON-RPC 兼容画面。
+- `ui-preview/session-preview`：Chrome 无头截图，检查主面板与会话页。
+
+## 已知限制
+
+- 仅 Windows；仅抓主显示器；多显示器、DPI 混合缩放未做。
+- 画面是 JPEG/MJPEG，不是 H.264；带宽占用高于主流远控。
+- 键盘按物理扫描码注入，极少数需要 Unicode/输入法的字符不能直接输入。
+- 未实现剪贴板、文件传输、音频、隐私屏、开机自启、公网穿透、UAC 安全桌面。
+- 被控端没有每次连接的确认弹窗/守护条，只有总开关。
+- 在线状态依赖 UDP 发现；若组播被防火墙拦截，历史可能显示离线，但手动 IP 仍可连接。
+- Rust 辅助进程未做代码签名，部分安全软件可能提示。
+- 会话窗口使用 `isolated:false` 的插件窗口访问本机 `127.0.0.1` MJPEG/POST；宿主 WebView2 若升级 PNA 策略，可能需要重新验证。
+
+## 故障排查
+
+- 连不上：确认双方在同一网段、被控端「允许控制本设备」开启、TCP 端口未被防火墙拦截。
+- 能发现不能连：手动填 IP 直连；检查被控端端口与路由器 AP 隔离。
+- 临时密码错误/过期：让对方重新读首页临时密码，或在设置里手动更换后重试。
+- 画面黑屏/无法输入：查看应用「插件日志」是否有 `helper` 或 `E_HELPER`；确认 `backend/bin/ms-remote-agent.exe` 存在且可运行。
+- 身份变化：如果对方重装插件或删除插件数据，`identityPub` 会变，需要在历史里删除旧设备后重新连接。

@@ -1,0 +1,8 @@
+# 发布包只需要运行时文件：Rust 源码与构建产物由 native/ 保留在仓库，
+# 实际运行的是 backend/bin/ms-remote-agent.exe。
+native
+test
+docs
+.data
+.gitignore
+*.log

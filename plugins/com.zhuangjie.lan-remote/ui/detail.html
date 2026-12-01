@@ -1,0 +1,308 @@
+<div id="app" class="lr" data-page="home">
+  <svg class="lr-sprite" aria-hidden="true">
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><rect x="3" y="5" width="11" height="8" rx="1.6"/><rect x="16" y="11" width="5" height="8" rx="1.4"/><path d="M6 18h5M8.5 13v5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 19 6v5.4c0 4.6-3 7.8-7 9.4-4-1.6-7-4.8-7-9.4V6l7-2.8Z"/><path d="m8.8 12 2.1 2.2 4.3-4.4"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4 5.5 5.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-8A2.5 2.5 0 0 0 3 6.5v8A2.5 2.5 0 0 0 5.5 17H8"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.2-4.6M4 5v5h5M4 13a8 8 0 0 0 14.2 4.6M20 19v-5h-5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.4"/><path d="M8 10V7.5a4 4 0 1 1 8 0V10"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.6 12s3.4-6 9.4-6 9.4 6 9.4 6-3.4 6-9.4 6-9.4-6-9.4-6Z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.2 4.3L19 6.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7 14h10"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></symbol>
+  </svg>
+
+  <aside class="lr-side">
+    <div class="lr-brand">
+      <div class="lr-brand-mark"><img src="icon.svg" alt="" /></div>
+      <div class="lr-brand-text">
+        <strong>局域网远控</strong>
+        <span>LAN Remote</span>
+      </div>
+    </div>
+
+    <nav class="lr-nav" aria-label="主导航">
+      <button type="button" class="lr-nav-item active" data-page="home">
+        <svg><use href="#i-monitor"></use></svg><span>远程控制</span>
+      </button>
+      <button type="button" class="lr-nav-item" data-page="devices">
+        <svg><use href="#i-devices"></use></svg><span>设备列表</span><em id="nav-device-count">0</em>
+      </button>
+      <button type="button" class="lr-nav-item" data-page="logs">
+        <svg><use href="#i-shield"></use></svg><span>安全日志</span>
+      </button>
+      <button type="button" class="lr-nav-item" data-page="settings">
+        <svg><use href="#i-gear"></use></svg><span>设置</span>
+      </button>
+    </nav>
+
+    <div class="lr-side-tip">
+      <svg><use href="#i-lock"></use></svg>
+      <span>控制码 + 密码双重校验<br />画面与键鼠端到端加密</span>
+    </div>
+
+    <div class="lr-side-device">
+      <span class="lr-dot ok" id="side-dot"></span>
+      <div class="lr-side-device-text">
+        <strong id="side-device-name">我的电脑</strong>
+        <span id="side-device-id">正在读取设备信息…</span>
+      </div>
+      <span class="lr-mini-status" id="side-service">在线</span>
+    </div>
+  </aside>
+
+  <main class="lr-main">
+    <header class="lr-main-head">
+      <div class="lr-head-copy">
+        <div class="lr-head-kicker" id="page-kicker">REMOTE CONTROL</div>
+        <h1 id="page-title">远程控制</h1>
+        <p id="page-desc">用控制码和密码连接同一局域网内的设备，或让其他设备控制本机。</p>
+      </div>
+      <div class="lr-head-actions">
+        <span class="lr-service-pill" id="service-pill"><i></i><span>服务运行中</span></span>
+        <button type="button" class="lr-icon-btn" id="refresh-btn" title="刷新状态">
+          <svg><use href="#i-refresh"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="lr-banner" id="global-banner" hidden></div>
+
+    <section class="lr-page" id="page-home">
+      <div class="lr-hero">
+        <div class="lr-hero-copy">
+          <span class="lr-hero-tag"><span class="lr-dot ok"></span>本机可被控</span>
+          <h2>允许控制本设备</h2>
+          <p>开启后，局域网内知道控制码和密码的设备可以发起远控；关闭后所有新连接会被拒绝。</p>
+        </div>
+        <div class="lr-hero-right">
+          <label class="lr-switch">
+            <input type="checkbox" id="allow-toggle" />
+            <span class="lr-switch-track"><i></i></span>
+          </label>
+          <span class="lr-switch-label" id="allow-label">已允许</span>
+        </div>
+      </div>
+
+      <div class="lr-home-grid">
+        <article class="lr-card lr-code-card">
+          <div class="lr-card-head">
+            <div>
+              <span class="lr-card-kicker">THIS DEVICE</span>
+              <h3>本机连接信息</h3>
+            </div>
+            <span class="lr-chip" id="device-chip">本机</span>
+          </div>
+
+          <div class="lr-code-block">
+            <div class="lr-code-label"><span>设备控制码</span><span class="lr-code-hint">告诉对方这 9 位数字</span></div>
+            <div class="lr-code-line">
+              <strong id="control-code">— — —</strong>
+              <button type="button" class="lr-copy-btn" data-copy="code" title="复制控制码">
+                <svg><use href="#i-copy"></use></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="lr-secret">
+            <div class="lr-secret-icon"><svg><use href="#i-lock"></use></svg></div>
+            <div class="lr-secret-main">
+              <span class="lr-secret-label">临时密码 <em id="temp-countdown">--:--</em></span>
+              <strong id="temp-password">— — — —</strong>
+            </div>
+            <div class="lr-secret-actions">
+              <button type="button" class="lr-icon-btn small" data-copy="temp" title="复制临时密码"><svg><use href="#i-copy"></use></svg></button>
+              <button type="button" class="lr-icon-btn small" data-action="rotate-temp" title="立即更换临时密码"><svg><use href="#i-refresh"></use></svg></button>
+            </div>
+          </div>
+
+          <div class="lr-secret" id="fixed-secret">
+            <div class="lr-secret-icon"><svg><use href="#i-shield"></use></svg></div>
+            <div class="lr-secret-main">
+              <span class="lr-secret-label">固定密码</span>
+              <strong id="fixed-state">未设置</strong>
+            </div>
+            <button type="button" class="lr-text-btn" data-action="set-fixed">设置</button>
+          </div>
+
+          <div class="lr-code-foot">
+            <span><i class="lr-dot ok"></i>监听 TCP <b id="listen-port">45931</b></span>
+            <span id="discovery-state">局域网发现已开启</span>
+          </div>
+        </article>
+
+        <article class="lr-card lr-connect-card">
+          <div class="lr-card-head">
+            <div>
+              <span class="lr-card-kicker">CONNECT TO</span>
+              <h3>远程控制设备</h3>
+            </div>
+            <span class="lr-chip soft">新建连接</span>
+          </div>
+          <p class="lr-card-lead">输入对方的 IP、控制码和密码；连接成功后会自动加入历史。</p>
+
+          <div class="lr-form-row">
+            <label class="lr-field">
+              <span>对方 IP 地址</span>
+              <input id="connect-host" type="text" inputmode="decimal" placeholder="如 192.168.1.23" autocomplete="off" />
+            </label>
+            <label class="lr-field small">
+              <span>端口</span>
+              <input id="connect-port" type="text" inputmode="numeric" placeholder="45931" autocomplete="off" />
+            </label>
+          </div>
+
+          <label class="lr-field">
+            <span>控制码</span>
+            <input id="connect-code" type="text" inputmode="numeric" placeholder="9 位数字，例如 583 886 253" maxlength="13" autocomplete="off" />
+          </label>
+
+          <div class="lr-mode-row">
+            <span>认证方式</span>
+            <div class="lr-segmented" id="auth-mode">
+              <button type="button" data-mode="temp" class="active">临时密码</button>
+              <button type="button" data-mode="fixed">固定密码</button>
+            </div>
+          </div>
+
+          <label class="lr-field">
+            <span id="password-label">临时密码</span>
+            <div class="lr-password-line">
+              <input id="connect-password" type="password" placeholder="输入对方当前临时密码" autocomplete="off" />
+              <button type="button" class="lr-icon-btn small" id="password-eye" title="显示/隐藏">
+                <svg><use href="#i-eye"></use></svg>
+              </button>
+            </div>
+          </label>
+
+          <div class="lr-connect-foot">
+            <span class="lr-connect-hint" id="connect-hint">临时密码会轮换，过期后需要重新输入。</span>
+            <button type="button" class="lr-primary" id="connect-btn">
+              <span>连接</span><svg><use href="#i-arrow"></use></svg>
+            </button>
+          </div>
+          <div class="lr-inline-error" id="connect-error" hidden></div>
+        </article>
+      </div>
+
+      <div class="lr-section-head">
+        <div>
+          <h3>最近连接</h3>
+          <p>连接过的设备会保留在这里，在线设备可一键重连。</p>
+        </div>
+        <button type="button" class="lr-ghost" id="history-refresh"><svg><use href="#i-refresh"></use></svg>刷新</button>
+      </div>
+      <div class="lr-history" id="history-list"></div>
+    </section>
+
+    <section class="lr-page" id="page-devices" hidden>
+      <div class="lr-section-head tight">
+        <div>
+          <h3>附近设备</h3>
+          <p>通过 UDP 组播自动发现，同一局域网内已开启服务的设备会出现在这里。</p>
+        </div>
+        <button type="button" class="lr-ghost" id="peers-refresh"><svg><use href="#i-refresh"></use></svg>重新发现</button>
+      </div>
+      <div class="lr-peer-grid" id="peer-grid"></div>
+
+      <div class="lr-section-head">
+        <div>
+          <h3>历史设备</h3>
+          <p>已连接过的设备与保存的凭据；固定密码可免密重连。</p>
+        </div>
+        <button type="button" class="lr-text-btn danger" id="history-clear">清空历史</button>
+      </div>
+      <div class="lr-history" id="device-history"></div>
+    </section>
+
+    <section class="lr-page" id="page-logs" hidden>
+      <div class="lr-section-head tight">
+        <div>
+          <h3>安全日志</h3>
+          <p>记录本机被连接与主动连接的认证结果，最近 100 条保存在插件私有目录。</p>
+        </div>
+        <button type="button" class="lr-ghost" id="audit-clear"><svg><use href="#i-trash"></use></svg>清空</button>
+      </div>
+      <div class="lr-log-list" id="audit-list"></div>
+    </section>
+
+    <section class="lr-page" id="page-settings" hidden>
+      <div class="lr-settings-grid">
+        <article class="lr-card">
+          <div class="lr-card-head"><div><span class="lr-card-kicker">DEVICE</span><h3>设备与服务</h3></div></div>
+          <label class="lr-field"><span>设备名称</span><input id="set-name" type="text" maxlength="32" /></label>
+          <label class="lr-switch-row">
+            <span><strong>开启远控服务</strong><em>关闭后本机不接受任何远控连接</em></span>
+            <span class="lr-switch"><input type="checkbox" id="set-service" /><span class="lr-switch-track"><i></i></span></span>
+          </label>
+          <label class="lr-switch-row">
+            <span><strong>允许控制本设备</strong><em>总开关，关闭时立即拒绝新连接</em></span>
+            <span class="lr-switch"><input type="checkbox" id="set-allow" /><span class="lr-switch-track"><i></i></span></span>
+          </label>
+          <div class="lr-form-row">
+            <label class="lr-field"><span>控制端口</span><input id="set-listen-port" type="text" inputmode="numeric" /></label>
+            <label class="lr-field"><span>发现端口</span><input id="set-udp-port" type="text" inputmode="numeric" /></label>
+          </div>
+          <label class="lr-field"><span>临时密码轮换周期</span>
+            <select id="set-rotate">
+              <option value="10">每 10 分钟</option>
+              <option value="30">每 30 分钟</option>
+              <option value="60">每 60 分钟</option>
+            </select>
+          </label>
+          <div class="lr-settings-actions">
+            <button type="button" class="lr-primary" id="settings-save">保存设置</button>
+            <span class="lr-connect-hint" id="settings-hint"></span>
+          </div>
+        </article>
+
+        <article class="lr-card">
+          <div class="lr-card-head"><div><span class="lr-card-kicker">SECURITY</span><h3>密码与凭据</h3></div></div>
+          <div class="lr-setting-line">
+            <div><strong>固定密码</strong><span id="fixed-setting-state">未设置。设置后对方可用固定密码免输临时密码。</span></div>
+            <button type="button" class="lr-ghost" data-action="set-fixed">设置</button>
+          </div>
+          <div class="lr-setting-line">
+            <div><strong>临时密码</strong><span id="temp-setting-state">每 30 分钟自动更换，对方需要重新输入。</span></div>
+            <button type="button" class="lr-ghost" data-action="rotate-temp">立即更换</button>
+          </div>
+          <div class="lr-setting-line">
+            <div><strong>设备控制码</strong><span>更换后，旧控制码立即失效，已保存历史的设备需要更新控制码。</span></div>
+            <button type="button" class="lr-ghost danger" data-action="regen-code">更换控制码</button>
+          </div>
+          <div class="lr-security-note">
+            <svg><use href="#i-info"></use></svg>
+            <p>固定密码只保存 scrypt 派生值，不保存明文；查看器侧的固定密码凭据用 Windows DPAPI 加密。临时密码会在内存与私有配置中保留以展示，轮换后旧密码立即失效。</p>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <div class="lr-toast" id="toast" hidden></div>
+
+  <div class="lr-modal" id="modal" hidden>
+    <div class="lr-modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="lr-modal-head">
+        <div><span class="lr-card-kicker" id="modal-kicker">AUTHENTICATION</span><h3 id="modal-title">输入密码</h3></div>
+        <button type="button" class="lr-icon-btn small" id="modal-close"><svg><use href="#i-x"></use></svg></button>
+      </div>
+      <p class="lr-modal-desc" id="modal-desc"></p>
+      <div class="lr-modal-meta" id="modal-meta" hidden></div>
+      <label class="lr-field"><span id="modal-field-label">密码</span>
+        <input id="modal-input" type="password" autocomplete="off" />
+      </label>
+      <div class="lr-inline-error" id="modal-error" hidden></div>
+      <div class="lr-modal-actions">
+        <button type="button" class="lr-ghost" id="modal-cancel">取消</button>
+        <button type="button" class="lr-primary" id="modal-ok">继续连接</button>
+      </div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,169 @@
+/* 远控会话窗口：深色沉浸式画面 + 顶部工具条。 */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+#session.lr-session {
+  --s-bg: #0b0f18;
+  --s-panel: #131a27;
+  --s-line: rgba(255, 255, 255, .1);
+  --s-text: #eef3ff;
+  --s-muted: #8e9ab0;
+  --s-accent: #5d8cff;
+  --s-ok: #35c48b;
+  --s-danger: #ff6375;
+
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--s-bg);
+  color: var(--s-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 13px;
+}
+#session.lr-session .lr-session-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+#session.lr-session svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+#session.lr-session button { font: inherit; color: inherit; cursor: pointer; }
+#session.lr-session [hidden] { display: none !important; }
+
+.s-bar {
+  height: 58px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--s-line);
+  background: linear-gradient(180deg, rgba(19, 26, 39, .96), rgba(13, 18, 28, .96));
+  backdrop-filter: blur(10px);
+}
+.s-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.s-brand-mark {
+  width: 34px; height: 34px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #4f8cff, #775cff);
+  box-shadow: 0 0 18px rgba(91, 134, 255, .32);
+}
+.s-brand-mark img { width: 24px; height: 24px; }
+.s-brand-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.s-brand-text strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s-brand-text span { display: flex; align-items: center; gap: 6px; color: var(--s-muted); font-size: 9.5px; }
+.s-brand-text b { font-weight: 500; color: var(--s-ok); }
+.s-brand-text em { font-style: normal; color: var(--s-muted); font-family: ui-monospace, Consolas, monospace; }
+.s-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--s-muted); flex: none; display: inline-block; }
+.s-dot.ok { background: var(--s-ok); box-shadow: 0 0 0 3px rgba(53, 196, 139, .12); }
+.s-dot.bad { background: var(--s-danger); }
+
+.s-stats { display: flex; align-items: center; gap: 7px; }
+.s-stat {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 9px;
+  border: 1px solid var(--s-line);
+  border-radius: 7px;
+  color: var(--s-muted);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+.s-stat svg { width: 12px; height: 12px; }
+.s-stat b { font-weight: 500; color: #c8d3e6; }
+.s-stat.hint { opacity: .72; }
+
+.s-actions { display: flex; gap: 7px; flex: none; }
+.s-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 11px;
+  border: 1px solid var(--s-line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .04);
+  color: #c9d4e6;
+  font-size: 10.5px;
+}
+.s-btn svg { width: 14px; height: 14px; }
+.s-btn:hover { background: rgba(255, 255, 255, .09); border-color: rgba(255, 255, 255, .2); }
+.s-btn.danger { color: #ffb3ba; border-color: rgba(255, 99, 117, .32); background: rgba(255, 99, 117, .07); }
+.s-btn.danger:hover { background: rgba(255, 99, 117, .15); }
+.s-btn.primary { color: #fff; border-color: transparent; background: linear-gradient(120deg, #4f8cff, #7b5cff); }
+.s-btn.primary:hover { filter: brightness(1.08); }
+
+.s-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #05070c; }
+.s-canvas-wrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.s-stream {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  image-rendering: auto;
+}
+.s-cursor {
+  position: absolute;
+  width: 18px; height: 18px;
+  pointer-events: none;
+  z-index: 3;
+  transform: translate(-2px, -2px);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .55));
+}
+.s-cursor::before {
+  content: "";
+  position: absolute; inset: 0;
+  background: #fff;
+  clip-path: polygon(0 0, 100% 46%, 54% 56%, 45% 100%);
+  border: 1px solid rgba(0, 0, 0, .45);
+}
+
+.s-overlay {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(60% 60% at 50% 45%, rgba(16, 24, 38, .55), rgba(5, 7, 12, .88));
+  z-index: 5;
+}
+.s-overlay-card { width: min(420px, 86%); text-align: center; padding: 22px 20px; }
+.s-spinner {
+  width: 34px; height: 34px; margin: 0 auto 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, .12);
+  border-top-color: var(--s-accent);
+  animation: s-spin .8s linear infinite;
+}
+@keyframes s-spin { to { transform: rotate(360deg); } }
+.s-overlay-card h2 { margin: 0; font-size: 17px; letter-spacing: -.2px; }
+.s-overlay-card p { margin: 7px 0 0; color: var(--s-muted); font-size: 11px; line-height: 1.55; }
+.s-overlay-actions { display: flex; justify-content: center; gap: 8px; margin-top: 16px; }
+
+.s-foot {
+  height: 28px; flex: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 15px;
+  border-top: 1px solid var(--s-line);
+  background: rgba(13, 18, 28, .95);
+  color: var(--s-muted);
+  font-size: 9px;
+}
+.s-foot span { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.s-foot-hint { color: rgba(142, 154, 176, .7); }
+.s-foot #s-session-id { font-family: ui-monospace, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.s-toast {
+  position: fixed; left: 50%; bottom: 44px; z-index: 20;
+  transform: translateX(-50%);
+  padding: 8px 13px;
+  border-radius: 8px;
+  background: rgba(28, 38, 56, .96);
+  border: 1px solid var(--s-line);
+  color: #fff;
+  font-size: 10.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+  max-width: 70%;
+}
+.s-toast.bad { background: rgba(120, 30, 42, .96); border-color: rgba(255, 99, 117, .35); }
+
+@media (max-width: 760px) {
+  .s-stats .hint { display: none; }
+  .s-btn span { display: none; }
+}

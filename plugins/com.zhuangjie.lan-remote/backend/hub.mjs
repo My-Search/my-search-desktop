@@ -1,0 +1,178 @@
+/**
+ * 本机会话窗口用的 MJPEG / 输入网关。
+ *
+ * 只监听 127.0.0.1 随机端口，并用 32 字节随机 token 校验；插件会话窗口
+ * （isolated:false）通过 http://127.0.0.1 读取 MJPEG，避免把 80KB/帧的
+ * base64 数据反复穿过宿主通知总线。
+ */
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+
+export class SessionHub {
+  constructor({ onInput, onDisconnect, getState }) {
+    this.onInput = onInput;
+    this.onDisconnect = onDisconnect;
+    this.getState = getState;
+    this.token = randomBytes(24).toString("hex");
+    this.server = null;
+    this.port = 0;
+    this.clients = new Set();
+    this.frame = null;
+    this.frameSeq = 0;
+    this.width = 0;
+    this.height = 0;
+    this.lastFrameAt = 0;
+  }
+
+  async start() {
+    const server = createServer((req, res) => this.handle(req, res));
+    this.server = server;
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.removeListener("error", reject);
+        resolve();
+      });
+    });
+    this.port = server.address().port;
+    const base = `http://127.0.0.1:${this.port}`;
+    return {
+      base,
+      streamUrl: `${base}/stream?token=${this.token}`,
+      inputUrl: `${base}/input?token=${this.token}`,
+      stateUrl: `${base}/state?token=${this.token}`,
+      disconnectUrl: `${base}/disconnect?token=${this.token}`,
+    };
+  }
+
+  async stop() {
+    for (const res of this.clients) {
+      try {
+        res.end();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.clients.clear();
+    const server = this.server;
+    this.server = null;
+    if (server) await new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  setFrame(frame) {
+    this.frame = frame.jpeg;
+    this.frameSeq += 1;
+    this.width = frame.width;
+    this.height = frame.height;
+    this.lastFrameAt = Date.now();
+    const head = Buffer.from(
+      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${this.frame.length}\r\n\r\n`,
+      "utf8"
+    );
+    for (const res of this.clients) {
+      if (res.writableLength > 2 * 1024 * 1024) continue;
+      try {
+        res.write(head);
+        res.write(this.frame);
+        res.write("\r\n");
+      } catch {
+        /* 客户端断开由 close 事件清理 */
+      }
+    }
+  }
+
+  snapshotFrame() {
+    if (!this.frame) return null;
+    return {
+      seq: this.frameSeq,
+      width: this.width,
+      height: this.height,
+      at: this.lastFrameAt,
+      jpeg: this.frame,
+    };
+  }
+
+  handle(req, res) {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (url.searchParams.get("token") !== this.token) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("forbidden");
+      return;
+    }
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    // WebView2 从 tauri:// 访问 127.0.0.1 可能触发 Private Network Access 预检。
+    if (String(req.headers["access-control-request-private-network"] || "") === "true") {
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
+    }
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (url.pathname === "/stream" && req.method === "GET") {
+      res.writeHead(200, {
+        "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        Pragma: "no-cache",
+        Connection: "keep-alive",
+      });
+      this.clients.add(res);
+      if (this.frame) {
+        res.write(
+          Buffer.from(
+            `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${this.frame.length}\r\n\r\n`,
+            "utf8"
+          )
+        );
+        res.write(this.frame);
+        res.write("\r\n");
+      }
+      req.on("close", () => this.clients.delete(res));
+      return;
+    }
+
+    if (url.pathname === "/input" && req.method === "POST") {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => {
+        body += chunk;
+        if (body.length > 8192) req.destroy();
+      });
+      req.on("end", () => {
+        try {
+          const data = JSON.parse(body || "{}");
+          const ok = this.onInput ? this.onInput(data) : false;
+          res.writeHead(ok ? 200 : 409, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok }));
+        } catch (e) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: e?.message || "bad request" }));
+        }
+      });
+      return;
+    }
+
+    if (url.pathname === "/state" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(this.getState ? this.getState() : {}));
+      return;
+    }
+
+    if (url.pathname === "/disconnect" && req.method === "POST") {
+      try {
+        if (this.onDisconnect) this.onDisconnect();
+      } catch {
+        /* ignore */
+      }
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("not found");
+  }
+}

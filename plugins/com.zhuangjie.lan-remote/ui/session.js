@@ -1,0 +1,508 @@
+/**
+ * 远控会话窗口。
+ *
+ * 画面：本机后台的 MJPEG（127.0.0.1 随机端口 + token），<img> 直接渲染。
+ * 输入：鼠标/键盘 → POST /input；坐标按 object-fit: contain 的实际内容框换算 0..1。
+ * 鉴权：token 只在窗口与后台之间使用，不进入日志。
+ */
+(function (ms, env, plugin, host) {
+  "use strict";
+
+  var root = document.getElementById("session");
+  if (!root) return;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var state = {
+    info: null,
+    inputUrl: "",
+    streamUrl: "",
+    screen: { width: 0, height: 0 },
+    startedAt: 0,
+    ended: false,
+    loading: true,
+    streamStarted: false,
+    errorCount: 0,
+    retryCount: 0,
+    lastMoveAt: 0,
+    pendingMove: null,
+    moveTimer: null,
+    pollTimer: null,
+    loadTimer: null,
+    fallback: false,
+    fallbackSeq: -1,
+    fallbackTimer: null,
+    fallbackStartedAt: 0,
+    pressed: Object.create(null),
+    offs: [],
+    toastTimer: null,
+  };
+
+  function call(method, params) {
+    if (!ms.backend || typeof ms.backend.call !== "function") {
+      return Promise.reject(new Error("后台能力不可用"));
+    }
+    return Promise.resolve(ms.backend.call(method, params || null));
+  }
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (ch) {
+      return ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch === '"' ? "&quot;" : "&#39;";
+    });
+  }
+
+  function toast(text, bad) {
+    var el = $("s-toast");
+    if (!el) return;
+    el.hidden = false;
+    el.className = "s-toast" + (bad ? " bad" : "");
+    el.textContent = String(text || "");
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () {
+      if (document.body.contains(el)) el.hidden = true;
+    }, bad ? 4200 : 2600);
+  }
+
+  function setOverlay(title, desc, showActions, spin) {
+    $("s-overlay").hidden = false;
+    $("s-overlay-title").textContent = title || "";
+    $("s-overlay-desc").textContent = desc || "";
+    $("s-overlay-actions").hidden = !showActions;
+    $("s-spinner").hidden = !spin;
+  }
+
+  function hideOverlay() {
+    $("s-overlay").hidden = true;
+  }
+
+  function setState(text, ok) {
+    $("s-state").textContent = text;
+    $("s-dot").className = "s-dot " + (ok ? "ok" : "bad");
+  }
+
+  function applyInfo(info) {
+    state.info = info;
+    state.inputUrl = info.inputUrl || "";
+    state.streamUrl = info.streamUrl || "";
+    state.screen = info.screen || state.screen;
+    $("s-peer").textContent = info.peerName || info.host || "远程设备";
+    $("s-host").textContent = (info.host || "") + (info.port ? ":" + info.port : "");
+    $("s-resolution").textContent = (state.screen.width || "—") + " × " + (state.screen.height || "—");
+    $("s-session-id").textContent = "SESSION " + (info.sessionId || "");
+  }
+
+  function loadStream(resetErrors) {
+    if (!state.streamUrl) return;
+    state.streamStarted = true;
+    stopFallback();
+    state.loading = true;
+    if (resetErrors !== false) state.errorCount = 0;
+    setOverlay("正在接收远程画面", "加密通道已建立，正在等待对方发送第一帧…", false, true);
+    $("s-stream").src = state.streamUrl + (state.streamUrl.includes("?") ? "&" : "?") + "_=" + Date.now();
+    clearTimeout(state.loadTimer);
+    state.loadTimer = setTimeout(function () {
+      if (!state.loading || state.ended) return;
+      // 首选 MJPEG 失败时，改走宿主 JSON-RPC 取帧；不把画面通道绑死在 WebView 的 HTTP 策略上。
+      startFallback("画面加载超时，正在切换兼容画面通道…");
+    }, 7000);
+  }
+
+  function stopFallback() {
+    state.fallback = false;
+    state.fallbackSeq = -1;
+    clearTimeout(state.fallbackTimer);
+    state.fallbackTimer = null;
+  }
+
+  function startFallback(reason) {
+    if (state.fallback || state.ended) return;
+    state.fallback = true;
+    state.fallbackStartedAt = Date.now();
+    state.fallbackSeq = -1;
+    state.loading = true;
+    clearTimeout(state.loadTimer);
+    setState("兼容画面通道", true);
+    setOverlay("正在切换兼容画面通道", reason || "本机回环 HTTP 可能被安全策略拦截，正在通过插件后台取帧…", false, true);
+    void pollFallback();
+  }
+
+  async function pollFallback() {
+    if (!state.fallback || state.ended) return;
+    try {
+      var frame = await call("remote.frame", { seq: state.fallbackSeq });
+      if (!frame || !frame.ok) {
+        if (frame && frame.code === "E_NO_SESSION") {
+          showEnded(frame.message || "远控会话已结束。");
+          return;
+        }
+      } else if (frame.jpeg) {
+        state.fallbackSeq = frame.seq;
+        var img = $("s-stream");
+        img.src = "data:image/jpeg;base64," + frame.jpeg;
+        if (state.loading) {
+          state.loading = false;
+          hideOverlay();
+          setState("兼容画面 · 实时", true);
+          try { $("s-stage").focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+        }
+      }
+    } catch (e) {
+      /* 继续轮询，超时后由下方统一报错 */
+    }
+    if (!state.fallback || state.ended) return;
+    if (Date.now() - state.fallbackStartedAt > 8000) {
+      showLoadError("画面加载失败", "MJPEG 与兼容通道都没有取到画面，请检查对方抓屏或安全策略。");
+      return;
+    }
+    state.fallbackTimer = setTimeout(function () { void pollFallback(); }, 180);
+  }
+
+  function showLoadError(title, desc) {
+    state.loading = false;
+    setState("画面未连接", false);
+    setOverlay(title || "画面加载失败", desc || "请检查对方是否仍在远控、网络是否正常。", true, false);
+  }
+
+  function onStreamLoad() {
+    if (state.ended) return;
+    // 如果 MJPEG 在兼容通道切换后又恢复，优先回到正常流。
+    if (state.fallback && !String($("s-stream").src || "").startsWith("data:")) stopFallback();
+    if (state.loading) {
+      state.loading = false;
+      clearTimeout(state.loadTimer);
+      setState("端到端加密 · 实时画面", true);
+      hideOverlay();
+      state.errorCount = 0;
+      // 首帧出现后把焦点交给画面，键盘可以直接操作对方。
+      var stage = $("s-stage");
+      stage.focus({ preventScroll: true });
+    }
+  }
+
+  function onStreamError() {
+    if (state.ended || state.loading || state.fallback) return;
+    state.errorCount += 1;
+    if (state.errorCount <= 2) {
+      setTimeout(function () {
+        if (!state.ended) loadStream(false);
+      }, 500);
+      return;
+    }
+    startFallback("MJPEG 连接中断，正在切换兼容画面通道…");
+  }
+
+  function contentBox() {
+    var img = $("s-stream");
+    var rect = img.getBoundingClientRect();
+    var w = img.naturalWidth || state.screen.width || 0;
+    var h = img.naturalHeight || state.screen.height || 0;
+    if (!w || !h || rect.width <= 0 || rect.height <= 0) {
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, ok: false };
+    }
+    var scale = Math.min(rect.width / w, rect.height / h);
+    var cw = w * scale;
+    var ch = h * scale;
+    return {
+      left: rect.left + (rect.width - cw) / 2,
+      top: rect.top + (rect.height - ch) / 2,
+      width: cw,
+      height: ch,
+      ok: true,
+    };
+  }
+
+  function normPoint(e) {
+    var box = contentBox();
+    if (!box.ok) return null;
+    var nx = (e.clientX - box.left) / box.width;
+    var ny = (e.clientY - box.top) / box.height;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+    return { nx: Math.max(0, Math.min(1, nx)), ny: Math.max(0, Math.min(1, ny)) };
+  }
+
+  function postInput(data, keepalive) {
+    if (!state.inputUrl || state.ended) return;
+    if (state.fallback && state.info && state.info.sessionId) {
+      // MJPEG 回环 HTTP 不可用时，输入也走同一套宿主 RPC，避免只有画面没有键鼠。
+      void call("remote.input", { sessionId: state.info.sessionId, data: data }).catch(function () {
+        /* 输入失败不阻塞画面；下一次事件会重试 */
+      });
+      return;
+    }
+    try {
+      void fetch(state.inputUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        keepalive: Boolean(keepalive),
+        cache: "no-store",
+      }).catch(function () {
+        /* 输入失败不阻塞画面；下一次事件会重试 */
+      });
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function sendMove(nx, ny) {
+    postInput({ t: "mouse", action: "move", nx: nx, ny: ny });
+  }
+
+  function mouseButton(button) {
+    if (button === 1) return "middle";
+    if (button === 2) return "right";
+    return "left";
+  }
+
+  function onMouseMove(e) {
+    if (state.ended) return;
+    var p = normPoint(e);
+    if (!p) return;
+    var now = Date.now();
+    state.pendingMove = p;
+    if (now - state.lastMoveAt >= 28) {
+      state.lastMoveAt = now;
+      sendMove(p.nx, p.ny);
+    } else if (!state.moveTimer) {
+      state.moveTimer = setTimeout(function () {
+        state.moveTimer = null;
+        if (!state.pendingMove || state.ended) return;
+        state.lastMoveAt = Date.now();
+        sendMove(state.pendingMove.nx, state.pendingMove.ny);
+      }, 28);
+    }
+  }
+
+  function onMouseDown(e) {
+    if (state.ended) return;
+    var p = normPoint(e);
+    if (p) sendMove(p.nx, p.ny);
+    postInput({ t: "mouse", action: "down", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
+    e.preventDefault();
+  }
+
+  function onMouseUp(e) {
+    if (state.ended) return;
+    var p = normPoint(e);
+    postInput({ t: "mouse", action: "up", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
+    e.preventDefault();
+  }
+
+  function onWheel(e) {
+    if (state.ended) return;
+    var p = normPoint(e);
+    var delta = e.deltaY > 0 ? -1 : 1;
+    if (Math.abs(e.deltaY) > 0 && delta === 0) delta = e.deltaY > 0 ? -1 : 1;
+    postInput({ t: "mouse", action: "wheel", button: "left", delta: delta, nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
+    e.preventDefault();
+  }
+
+  /* ======================= 键盘 ======================= */
+
+  var CODE_VK = {
+    Backspace: 8, Tab: 9, Enter: 13, NumpadEnter: 13, ShiftLeft: 16, ShiftRight: 16,
+    ControlLeft: 17, ControlRight: 17, AltLeft: 18, AltRight: 18, Pause: 19, CapsLock: 20,
+    Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37,
+    ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46,
+    MetaLeft: 91, MetaRight: 92, ContextMenu: 93,
+    Numpad0: 96, Numpad1: 97, Numpad2: 98, Numpad3: 99, Numpad4: 100, Numpad5: 101,
+    Numpad6: 102, Numpad7: 103, Numpad8: 104, Numpad9: 105,
+    NumpadMultiply: 106, NumpadAdd: 107, NumpadSubtract: 109, NumpadDecimal: 110, NumpadDivide: 111,
+    Semicolon: 186, Equal: 187, Comma: 188, Minus: 189, Period: 190, Slash: 191,
+    Backquote: 192, BracketLeft: 219, Backslash: 220, BracketRight: 221, Quote: 222,
+  };
+
+  function vkFromEvent(e) {
+    if (CODE_VK[e.code]) return CODE_VK[e.code];
+    if (/^Key[A-Z]$/.test(e.code || "")) return e.code.charCodeAt(3);
+    if (/^Digit[0-9]$/.test(e.code || "")) return e.code.charCodeAt(5);
+    if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code || "")) return 111 + Number(e.code.slice(1));
+    if (e.keyCode >= 32 && e.keyCode <= 255) return e.keyCode;
+    return 0;
+  }
+
+  function sendKey(vk, down) {
+    if (!vk) return;
+    postInput({ t: "key", vk: vk, down: Boolean(down) });
+  }
+
+  function releaseAllKeys() {
+    Object.keys(state.pressed).forEach(function (key) {
+      sendKey(Number(key), false);
+      delete state.pressed[key];
+    });
+  }
+
+  function onKeyDown(e) {
+    if (state.ended) return;
+    if (e.key === "F11") {
+      e.preventDefault();
+      toggleFullscreen();
+      return;
+    }
+    if (e.key === "Escape" && document.fullscreenElement) {
+      // 浏览器自己会退出全屏，Esc 不再发给远端。
+      return;
+    }
+    if (e.target && e.target.closest && e.target.closest("button")) return;
+    var vk = vkFromEvent(e);
+    if (!vk) return;
+    if (!e.repeat) state.pressed[vk] = true;
+    sendKey(vk, true);
+    if (!["F5", "F12"].includes(e.key)) e.preventDefault();
+  }
+
+  function onKeyUp(e) {
+    if (state.ended) return;
+    if (e.key === "F11") return;
+    if (e.target && e.target.closest && e.target.closest("button")) return;
+    var vk = vkFromEvent(e);
+    if (!vk) return;
+    delete state.pressed[vk];
+    sendKey(vk, false);
+    if (!["F5", "F12"].includes(e.key)) e.preventDefault();
+  }
+
+  /* ======================= 全屏/断开 ======================= */
+
+  function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen();
+    } catch (e) {
+      toast("当前环境不支持全屏", true);
+    }
+  }
+
+  function updateFullscreenButton() {
+    var isFull = Boolean(document.fullscreenElement);
+    var btn = $("s-fullscreen");
+    btn.querySelector("span").textContent = isFull ? "退出全屏" : "全屏";
+    btn.querySelector("use").setAttribute("href", isFull ? "#s-exit" : "#s-expand");
+  }
+
+  async function disconnect(reason) {
+    if (state.ended) {
+      closeWindow();
+      return;
+    }
+    state.ended = true;
+    releaseAllKeys();
+    setState("正在断开", false);
+    try { await call("remote.disconnect", { sessionId: state.info && state.info.sessionId }); } catch (e) { /* ignore */ }
+    showEnded(reason || "已主动断开远控");
+  }
+
+  function showEnded(reason) {
+    state.ended = true;
+    releaseAllKeys();
+    setState("会话已结束", false);
+    $("s-cursor").hidden = true;
+    setOverlay("远控已断开", reason || "会话已结束。", true, false);
+    $("s-retry").hidden = true;
+    $("s-close").hidden = false;
+  }
+
+  function closeWindow() {
+    try { window.close(); } catch (e) { /* ignore */ }
+    setTimeout(function () {
+      if (!state.ended) showEnded("窗口已关闭，可回到主面板重新连接。");
+    }, 400);
+  }
+
+  /* ======================= 数据 ======================= */
+
+  async function loadInfo(silent) {
+    if (state.ended) return;
+    try {
+      var info = await call("remote.sessionInfo", {});
+      if (!info || !info.ok) {
+        if (!silent) showEnded(info && info.message ? info.message : "远控会话已结束。");
+        return;
+      }
+      applyInfo(info);
+      // 取流只启动一次；轮询刷新状态时不要重置 img src 或加载超时计时器。
+      if (state.streamStarted) return;
+      loadStream();
+      setState("加密通道已建立", true);
+    } catch (e) {
+      if (!silent) showEnded("读取会话信息失败：" + (e && e.message ? e.message : e));
+    }
+  }
+
+  function subscribe() {
+    if (!ms.backend || typeof ms.backend.onNotification !== "function") return;
+    try {
+      var off = ms.backend.onNotification("session-end", function (p) {
+        if (state.ended) return;
+        if (p && p.direction === "out" && (!state.info || p.sessionId === state.info.sessionId)) {
+          showEnded(p.reason || "对方或本机关闭了会话。");
+        }
+      });
+      if (typeof off === "function") state.offs.push(off);
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function bind() {
+    var stage = $("s-stage");
+    stage.tabIndex = 0;
+    stage.addEventListener("mousemove", onMouseMove);
+    stage.addEventListener("mousedown", onMouseDown);
+    stage.addEventListener("mouseup", onMouseUp);
+    stage.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    stage.addEventListener("click", function () {
+      try { stage.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    });
+    stage.addEventListener("mouseleave", function () {
+      state.pendingMove = null;
+    });
+
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", releaseAllKeys);
+    document.addEventListener("fullscreenchange", updateFullscreenButton);
+
+    $("s-fullscreen").addEventListener("click", toggleFullscreen);
+    $("s-disconnect").addEventListener("click", function () { void disconnect("你已断开远控"); });
+    $("s-retry").addEventListener("click", function () {
+      state.ended = false;
+      state.errorCount = 0;
+      state.streamStarted = false;
+      setOverlay("正在重新连接", "正在重新获取会话与画面…", false, true);
+      void loadInfo(false);
+    });
+    $("s-close").addEventListener("click", closeWindow);
+    $("s-stream").addEventListener("load", onStreamLoad);
+    $("s-stream").addEventListener("error", onStreamError);
+
+    window.addEventListener("pagehide", function () {
+      clearTimeout(state.pollTimer);
+      clearTimeout(state.loadTimer);
+      stopFallback();
+      releaseAllKeys();
+      state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
+      // 关闭会话窗口等同于断开远控；RPC 与 keepalive 各发一次，任一通道可用即可。
+      if (!state.ended && state.info && state.info.sessionId) {
+        void call("remote.disconnect", { sessionId: state.info.sessionId }).catch(function () { /* ignore */ });
+      }
+      if (!state.ended && state.inputUrl) {
+        try {
+          var url = state.inputUrl.replace("/input", "/disconnect");
+          fetch(url, { method: "POST", keepalive: true }).catch(function () { /* ignore */ });
+        } catch (e) { /* ignore */ }
+      }
+    }, { once: true });
+  }
+
+  async function boot() {
+    bind();
+    setOverlay("正在建立远控会话", "正在与对方协商加密密钥并请求画面…", false, true);
+    await loadInfo(false);
+    subscribe();
+    state.pollTimer = setInterval(function () { void loadInfo(true); }, 4000);
+  }
+
+  void boot();
+})(ms, env, plugin, host);
