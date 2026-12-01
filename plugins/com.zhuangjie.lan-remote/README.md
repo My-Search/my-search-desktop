@@ -99,6 +99,7 @@ Copy-Item target/release/ms-remote-agent.exe ../backend/bin/ms-remote-agent.exe 
 cd plugins/com.zhuangjie.lan-remote
 node test/helper-smoke.mjs
 node test/helper-fps.mjs
+node test/bundled-runtime.mjs
 node test/auth-scenarios.mjs
 node test/integration.mjs
 node test/session-live.mjs
@@ -107,6 +108,7 @@ node test/session-preview.mjs
 ```
 
 - `auth-scenarios`：固定密码、DPAPI 免密重连、临时密码未轮换免密重连、轮换后 `E_PASSWORD_STALE`、新密码连接、错误密码。
+- `bundled-runtime`：把 `PATH` 收窄到 `System32`，只用包内 `node.exe` 启动后台，覆盖“目标机没有 Node”的场景。
 - `integration`：双后台实例认证、MJPEG 首包、鼠标注入、断开通知。
 - `session-live`：真实后台 + 浏览器加载 `session.html`，验证 MJPEG、跨端口 POST 输入，以及模拟 MJPEG 不可达时自动切 JSON-RPC 兼容画面。
 - `ui-preview/session-preview`：Chrome 无头截图，检查主面板与会话页。

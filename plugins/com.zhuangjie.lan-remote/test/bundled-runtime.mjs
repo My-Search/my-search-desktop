@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const data = join(root, "test/.tmp-bundled");
+const root = process.env.LR_PLUGIN_ROOT || join(dirname(fileURLToPath(import.meta.url)), "..");
+const data = join(tmpdir(), "lan-remote-bundled-test");
 rmSync(data, { recursive: true, force: true });
 mkdirSync(data, { recursive: true });
 
