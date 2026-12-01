@@ -289,7 +289,7 @@
     for (var i = 0; i < shown; i++) {
       var p = state.pending[i];
       html += '<span class="lt-chip" title="' + escapeHtml(p.path) + '">' +
-        (p.isDir ? "📁 " : "") +
+        '<span class="lt-chip-icon" aria-hidden="true">' + (p.isDir ? "📁" : "📄") + '</span>' +
         '<span class="lt-chip-name">' + escapeHtml(p.name) + '</span>' +
         '<button class="lt-chip-x" type="button" data-act="unpick" data-idx="' + i + '" title="移除">✕</button>' +
         '</span>';
@@ -506,7 +506,8 @@
       var addr = (peer.host || "") + (peer.port ? ":" + peer.port : "");
       html += '<article class="lt-peer' + (offline ? " offline" : "") + '" data-id="' + escapeHtml(peer.id || peer.key || "") + '">' +
         '<div class="lt-peer-top">' +
-          '<div class="lt-avatar" aria-hidden="true">' + escapeHtml(initial) + '</div>' +
+          '<div class="lt-avatar' + (offline ? " offline" : "") + '" aria-hidden="true">' + escapeHtml(initial) +
+            '<span class="lt-presence"></span></div>' +
           '<div class="lt-peer-main">' +
             '<p class="lt-peer-name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</p>' +
             '<p class="lt-peer-addr">' + escapeHtml(addr || "地址未知") + '</p>' +
@@ -741,7 +742,7 @@
       if (h.endedAt || h.startedAt) sub.push(formatTime(h.endedAt || h.startedAt));
       if (h.status === "failed" && h.error) sub.push("失败：" + h.error);
       else if (h.status === "canceled") sub.push("已取消");
-      html += '<div class="lt-hist">' +
+      html += '<div class="lt-hist ' + (out ? "out" : "in") + '">' +
         '<span class="lt-status-dot ' + escapeHtml(h.status || "done") + '"></span>' +
         '<div class="lt-transfer-main">' +
           '<div class="lt-hist-title" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</div>' +

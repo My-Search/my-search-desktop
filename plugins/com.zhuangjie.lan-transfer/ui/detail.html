@@ -13,9 +13,12 @@
   -->
   <div id="app" class="lt">
     <header class="lt-head">
-      <div class="lt-head-main">
-        <h2 class="lt-title">局域网互传</h2>
-        <p class="lt-sub" id="lt-device-line">正在读取本机状态…</p>
+      <div class="lt-brand">
+        <span class="lt-brand-mark" aria-hidden="true"><img src="../icon.svg" alt=""></span>
+        <div class="lt-head-main">
+          <h2 class="lt-title">局域网互传</h2>
+          <p class="lt-sub" id="lt-device-line">正在读取本机状态…</p>
+        </div>
       </div>
       <span class="lt-badge" id="lt-badge">连接中</span>
       <button class="lt-btn" id="lt-refresh" type="button" title="重新广播并探测设备">刷新</button>
@@ -43,7 +46,13 @@
         <button class="lt-btn lt-btn-sm" id="lt-clear-pending" type="button" hidden>清空</button>
       </div>
       <div class="lt-chips" id="lt-pending"></div>
-      <p class="lt-empty-line" id="lt-pending-empty">拖文件或文件夹到本页面，或拖到搜索框；也可以粘贴文件后再打开本插件。也可点上方按钮选择。</p>
+      <div class="lt-drop-empty" id="lt-pending-empty">
+        <span class="lt-drop-empty-icon" aria-hidden="true">＋</span>
+        <div class="lt-drop-empty-text">
+          <strong>拖入文件或文件夹</strong>
+          <span>也可以粘贴到搜索框后打开插件，或用上方按钮选择</span>
+        </div>
+      </div>
     </section>
 
     <!-- 设备 -->
