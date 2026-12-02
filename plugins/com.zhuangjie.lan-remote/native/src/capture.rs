@@ -300,7 +300,14 @@ pub fn capture_loop(
                     let pixels = if x == 0 && y == 0 && cw == w && ch == h {
                         current.clone()
                     } else {
-                        Arc::new(crop_rgb(&current, w as usize, x as usize, y as usize, cw as usize, ch as usize))
+                        Arc::new(crop_rgb(
+                            &current,
+                            w as usize,
+                            x as usize,
+                            y as usize,
+                            cw as usize,
+                            ch as usize,
+                        ))
                     };
                     let job = EncodeJob {
                         seq,
@@ -338,7 +345,6 @@ pub fn capture_loop(
                     prev_w = w;
                     prev_h = h;
                 }
-
             }
             Ok(None) => {
                 // WGC 暂时没有新帧（画面未变化）。按需给新查看器/丢帧恢复补整帧；
@@ -682,12 +688,7 @@ fn changed_rect(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Option<(u32, u32
     let y0 = min_by;
     let x1 = ((max_bx + BLOCK) / BLOCK * BLOCK).min(w);
     let y1 = ((max_by + BLOCK) / BLOCK * BLOCK).min(h);
-    Some((
-        x0 as u32,
-        y0 as u32,
-        (x1 - x0) as u32,
-        (y1 - y0) as u32,
-    ))
+    Some((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
 fn crop_rgb(src: &[u8], w: usize, x: usize, y: usize, cw: usize, ch: usize) -> Vec<u8> {

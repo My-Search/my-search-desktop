@@ -6,7 +6,7 @@
 pub fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
     let entropy = entropy_blob();
@@ -44,7 +44,7 @@ pub fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
 pub fn unprotect(encrypted: &[u8]) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
     let entropy = entropy_blob();
@@ -66,7 +66,10 @@ pub fn unprotect(encrypted: &[u8]) -> Result<Vec<u8>, String> {
         )
     };
     if ok == 0 {
-        return Err(format!("CryptUnprotectData 失败（错误码 {}）", last_error()));
+        return Err(format!(
+            "CryptUnprotectData 失败（错误码 {}）",
+            last_error()
+        ));
     }
 
     let plain = unsafe {

@@ -126,7 +126,7 @@
       onStreamError();
       return;
     }
-    createImageBitmap(blob, { imageOrientation: "none", premultiplyAlpha: "none" })
+    createImageBitmap(blob)
       .then(function (bitmap) {
         if (state.ended || token !== state.streamToken) {
           bitmap.close();

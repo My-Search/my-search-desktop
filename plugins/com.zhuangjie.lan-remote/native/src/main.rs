@@ -104,6 +104,7 @@ fn main() {
     }
 
     let writer = Writer::new();
+    start_stop_hotkey(writer.clone());
     let settings = Arc::new(Mutex::new(CaptureSettings::default()));
     let running = Arc::new(AtomicBool::new(false));
 
@@ -132,7 +133,11 @@ fn main() {
             }
         };
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
-        let cmd = msg.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let cmd = msg
+            .get("cmd")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let params = msg.get("params").cloned().unwrap_or(json!({}));
 
         match cmd.as_str() {
@@ -193,7 +198,11 @@ fn main() {
                 }
                 running.store(true, Ordering::SeqCst);
                 let (w, h) = capture::screen_size();
-                ok(&writer, id, json!({ "ok": true, "screenW": w, "screenH": h, "maxW": max_w, "quality": quality, "fps": fps }));
+                ok(
+                    &writer,
+                    id,
+                    json!({ "ok": true, "screenW": w, "screenH": h, "maxW": max_w, "quality": quality, "fps": fps }),
+                );
             }
             "capture.keyframe" => {
                 crate::capture::request_keyframe();
@@ -252,3 +261,37 @@ fn main() {
     running.store(false, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(30));
 }
+
+/// 被控端本地快捷键：即使远控画面全屏、插件窗口被盖住，也能立即结束远控。
+#[cfg(windows)]
+fn start_stop_hotkey(writer: Writer) {
+    std::thread::spawn(move || unsafe {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+        const HOTKEY_ID: i32 = 0x4c52;
+        let ok = RegisterHotKey(
+            std::ptr::null_mut(),
+            HOTKEY_ID,
+            MOD_CONTROL | MOD_ALT | MOD_SHIFT,
+            0x58,
+        );
+        if ok == 0 {
+            eprintln!("[ms-remote-agent] 注册结束远控快捷键失败（可能已被其他程序占用）");
+            return;
+        }
+        eprintln!("[ms-remote-agent] 结束远控快捷键已注册：Ctrl+Alt+Shift+X");
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID as usize {
+                writer.event("stop_control", "被控端按下结束远控快捷键");
+            }
+        }
+        UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
+    });
+}
+
+#[cfg(not(windows))]
+fn start_stop_hotkey(_writer: Writer) {}

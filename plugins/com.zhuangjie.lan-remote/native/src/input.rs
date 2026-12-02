@@ -17,7 +17,10 @@ pub fn mouse(params: &Value) -> Result<(), String> {
         .get("action")
         .and_then(|v| v.as_str())
         .unwrap_or("move");
-    let button = params.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+    let button = params
+        .get("button")
+        .and_then(|v| v.as_str())
+        .unwrap_or("left");
     let nx = params.get("nx").and_then(|v| v.as_f64());
     let ny = params.get("ny").and_then(|v| v.as_f64());
 
@@ -58,7 +61,7 @@ pub fn mouse(params: &Value) -> Result<(), String> {
 #[cfg(windows)]
 fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, SendInput,
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
     };
     let input = INPUT {
         r#type: INPUT_MOUSE,
@@ -83,8 +86,8 @@ fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), String> {
 #[cfg(windows)]
 pub fn key(params: &Value) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        SendInput,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP,
     };
 
     let vk = params
@@ -137,8 +140,20 @@ pub fn key(params: &Value) -> Result<(), String> {
 fn is_extended(vk: u16) -> bool {
     matches!(
         vk,
-        0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x2D | 0x2E | 0x5D | 0x6F
-            | 0x90 | 0xA3 | 0xA5
+        0x21 | 0x22
+            | 0x23
+            | 0x24
+            | 0x25
+            | 0x26
+            | 0x27
+            | 0x28
+            | 0x2D
+            | 0x2E
+            | 0x5D
+            | 0x6F
+            | 0x90
+            | 0xA3
+            | 0xA5
     )
 }
 

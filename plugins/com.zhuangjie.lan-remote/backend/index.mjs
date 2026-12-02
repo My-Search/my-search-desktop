@@ -35,7 +35,7 @@ import { Helper } from "./helper.mjs";
 import { SessionHub } from "./hub.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.8";
+const PLUGIN_VERSION = "1.0.9";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -561,6 +561,12 @@ async function handle(id, method, params) {
         }
         beginRotateTimer();
         helper = new Helper(helperLog);
+        helper.on("event", (msg) => {
+          if (msg && msg.event === "stop_control") {
+            const active = server && server.active;
+            if (active && !active.closed) active.close("被控端手动结束远控");
+          }
+        });
         helper.on("exit", () => {
           helperReady = false;
           screen = { width: 0, height: 0 };

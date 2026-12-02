@@ -351,7 +351,10 @@ impl WgcCapture {
                 &winrt_device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
                 6,
-                windows::Graphics::SizeInt32 { Width: target_w as i32, Height: target_h as i32 },
+                windows::Graphics::SizeInt32 {
+                    Width: target_w as i32,
+                    Height: target_h as i32,
+                },
             )
             .map_err(|e| format!("创建 WGC 帧池失败: {e}"))?;
             let session = pool
@@ -480,7 +483,12 @@ impl Capturer for WgcCapture {
         // 操作看到“过去”的桌面。
         loop {
             match self.pool.TryGetNextFrame() {
-                Ok(next) => frame = next,
+                Ok(next) => {
+                    // 旧帧必须显式 Close 才会把缓冲区还给 WGC 帧池；只赋值不关闭会
+                    // 让 6 帧池很快耗尽，表现为抓屏只有几帧/秒、画面卡顿。
+                    let _ = frame.Close();
+                    frame = next;
+                }
                 Err(_) => break,
             }
         }

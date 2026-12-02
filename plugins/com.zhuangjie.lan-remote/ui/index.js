@@ -247,7 +247,7 @@
     if (activeInfo) {
       var dirText = activeInfo.direction === "out"
         ? "正在远控 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b>"
-        : "本机正在被 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b> 控制";
+        : "本机正在被 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b> 控制 · 可按 <b>Ctrl+Alt+Shift+X</b> 结束";
       banner.hidden = false;
       banner.className = "lr-banner";
       banner.innerHTML = '<span>' + dirText + '</span>' +
@@ -552,13 +552,14 @@
     }
   }
 
-  function historyParams(h, password) {
+  function historyParams(h, password, mode) {
+    var authMode = mode || (h.authMode === "fixed" ? "fixed" : "temp");
     var params = {
       peerId: h.id,
       host: h.host || "",
       port: Number(h.port) || 0,
       code: h.lastCode || "",
-      authMode: h.authMode === "fixed" ? "fixed" : "temp",
+      authMode: authMode,
       // 用户重新输入密码时不带旧 epoch：让服务端用当前临时密码验证，
       // 否则旧的 epoch 会在本地预检阶段再次被判为过期。
       passwordEpoch: password ? 0 : (h.passwordEpoch || 0),
@@ -570,6 +571,8 @@
   async function attemptHistory(h, inputPassword) {
     if (state.busy) return;
     var password = inputPassword || "";
+    var mode = h.authMode === "fixed" ? "fixed" : "temp";
+    var triedFixedFallback = false;
     var attempts = 0;
     while (attempts < 4) {
       attempts += 1;
@@ -577,7 +580,7 @@
       setConnectError("");
       var r = null;
       try {
-        r = await call("remote.connect", historyParams(h, password));
+        r = await call("remote.connect", historyParams(h, password, mode));
       } catch (e) {
         setBusy(false);
         setConnectError("连接失败：" + errorText(e));
@@ -594,16 +597,26 @@
       var code = r && r.code;
       var message = friendlyError(code, r && r.message);
       if (code === "E_PASSWORD_STALE" || code === "E_BAD_PASSWORD" || code === "E_PASSWORD_REQUIRED" || code === "E_NO_FIXED_PASSWORD") {
+        // 历史记录只记得上次用的是临时密码；对方后来可能设置了固定密码。
+        // 用户输入同一个密码时先自动换固定模式再试一次，避免“固定密码怎么都连不上”。
+        if (mode !== "fixed" && password && !triedFixedFallback) {
+          triedFixedFallback = true;
+          mode = "fixed";
+          continue;
+        }
         var again = await promptPassword({
-          title: h.authMode === "fixed" ? "输入固定密码" : "输入临时密码",
+          title: "输入密码",
           desc: "连接到「" + (h.name || h.host) + "」。" + message,
-          detail: code === "E_PASSWORD_STALE" ? "对方临时密码已更换，历史里的旧密码已失效。" : "",
-          mode: h.authMode === "fixed" ? "fixed" : "temp",
+          detail: code === "E_PASSWORD_STALE" ? "对方临时密码已更换，历史里的旧密码已失效；如果对方设置了固定密码，可以在下方切换固定模式。" : "",
+          mode: mode === "fixed" ? "fixed" : "temp",
           entry: h,
           value: password || "",
+          allowFixedSwitch: true,
         });
         if (!again) return;
-        password = again;
+        password = again.value;
+        mode = again.mode;
+        triedFixedFallback = mode === "fixed";
         continue;
       }
       setConnectError(message);
@@ -628,17 +641,18 @@
 
   function promptPassword(opts) {
     return new Promise(function (resolve) {
-      state.modal = { opts: opts, resolve: resolve };
+      state.modal = { opts: opts, resolve: resolve, mode: opts.mode === "fixed" ? "fixed" : "temp" };
       $("modal-title").textContent = opts.title || "输入密码";
       $("modal-desc").textContent = opts.desc || "";
       var meta = $("modal-meta");
       if (opts.detail) { meta.hidden = false; meta.textContent = opts.detail; }
       else { meta.hidden = true; meta.textContent = ""; }
-      $("modal-field-label").textContent = opts.mode === "fixed" ? "固定密码（8–32 位）" : "临时密码（8 位，可带 -）";
+      var modeRow = $("modal-mode-row");
+      if (modeRow) modeRow.hidden = !opts.allowFixedSwitch;
+      renderModalMode();
       var input = $("modal-input");
       input.type = "password";
       input.value = opts.value || "";
-      input.placeholder = opts.mode === "fixed" ? "输入固定密码" : "例如 AB2CD3EF";
       $("modal-error").hidden = true;
       $("modal-error").textContent = "";
       $("modal").hidden = false;
@@ -646,28 +660,43 @@
     });
   }
 
+  function renderModalMode() {
+    var modal = state.modal;
+    if (!modal) return;
+    var mode = modal.mode === "fixed" ? "fixed" : "temp";
+    Array.prototype.forEach.call(document.querySelectorAll("#modal-mode button"), function (b) {
+      b.classList.toggle("active", b.getAttribute("data-mode") === mode);
+    });
+    $("modal-field-label").textContent = mode === "fixed" ? "固定密码（8–32 位）" : "临时密码（8 位，可带 -）";
+    $("modal-input").placeholder = mode === "fixed" ? "输入固定密码" : "例如 AB2CD3EF";
+    $("modal-input").value = modal.opts && modal.opts.value && modal.opts.mode === mode ? modal.opts.value : $("modal-input").value;
+  }
+
   function closeModal(value) {
     var modal = state.modal;
     state.modal = null;
     $("modal").hidden = true;
-    if (modal && typeof modal.resolve === "function") modal.resolve(value || "");
+    if (modal && typeof modal.resolve === "function") {
+      modal.resolve(value == null ? null : { value: value, mode: modal.mode });
+    }
   }
 
   function submitModal() {
     var modal = state.modal;
     if (!modal) return;
     var value = String($("modal-input").value || "");
+    var mode = modal.mode === "fixed" ? "fixed" : "temp";
     if (!value.trim()) {
       $("modal-error").hidden = false;
       $("modal-error").textContent = "密码不能为空。";
       return;
     }
-    if (modal.opts.mode === "fixed" && value.length < 8) {
+    if (mode === "fixed" && value.length < 8) {
       $("modal-error").hidden = false;
       $("modal-error").textContent = "固定密码至少 8 个字符。";
       return;
     }
-    if (modal.opts.mode === "fixed" && value.length > 32) {
+    if (mode === "fixed" && value.length > 32) {
       $("modal-error").hidden = false;
       $("modal-error").textContent = "固定密码最多 32 个字符。";
       return;
@@ -707,7 +736,7 @@
     });
     if (!pwd) return;
     try {
-      await call("password.setFixed", { password: pwd });
+      await call("password.setFixed", { password: pwd.value });
       await refresh(true);
       toast("固定密码已设置");
     } catch (e) {
@@ -896,17 +925,24 @@
         .catch(function (e) { toast("清空失败：" + errorText(e), true); });
     });
 
-    $("modal-close").addEventListener("click", function () { closeModal(""); });
-    $("modal-cancel").addEventListener("click", function () { closeModal(""); });
+    $("modal-close").addEventListener("click", function () { closeModal(null); });
+    $("modal-cancel").addEventListener("click", function () { closeModal(null); });
     $("modal-ok").addEventListener("click", submitModal);
+    Array.prototype.forEach.call(document.querySelectorAll("#modal-mode button"), function (b) {
+      b.addEventListener("click", function () {
+        if (!state.modal) return;
+        state.modal.mode = b.getAttribute("data-mode") === "fixed" ? "fixed" : "temp";
+        renderModalMode();
+      });
+    });
     $("modal-input").addEventListener("keydown", function (e) {
       if (e.key === "Enter") { e.preventDefault(); submitModal(); }
     });
     $("modal").addEventListener("click", function (e) {
-      if (e.target === $("modal")) closeModal("");
+      if (e.target === $("modal")) closeModal(null);
     });
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && state.modal) closeModal("");
+      if (e.key === "Escape" && state.modal) closeModal(null);
     });
 
     document.addEventListener("visibilitychange", function () {
