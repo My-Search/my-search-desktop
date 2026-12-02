@@ -8,6 +8,27 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 
+/** 读 JPEG SOF 段里的宽高，判断这张补丁是否覆盖整屏。 */
+function jpegMatchesSize(jpeg, width, height) {
+  var i = 2;
+  while (i + 9 < jpeg.length) {
+    if (jpeg[i] !== 0xff) {
+      i += 1;
+      continue;
+    }
+    var marker = jpeg[i + 1];
+    if (marker >= 0xc0 && marker <= 0xc3) {
+      var h = jpeg.readUInt16BE(i + 5);
+      var w = jpeg.readUInt16BE(i + 7);
+      return w === width && h === height;
+    }
+    var len = jpeg.readUInt16BE(i + 2);
+    if (len < 2) return false;
+    i += 2 + len;
+  }
+  return false;
+}
+
 export class SessionHub {
   constructor({ onInput, onDisconnect, getState }) {
     this.onInput = onInput;
@@ -19,6 +40,8 @@ export class SessionHub {
     this.clients = new Set();
     this.frame = null;
     this.frameSeq = 0;
+    this.keyFrame = null;
+    this.keyFrameSeq = 0;
     this.width = 0;
     this.height = 0;
     this.lastFrameAt = 0;
@@ -60,13 +83,19 @@ export class SessionHub {
   }
 
   setFrame(frame) {
-    this.frame = {
+    var f = {
       jpeg: frame.jpeg,
       x: frame.x || 0,
       y: frame.y || 0,
       width: frame.width,
       height: frame.height,
     };
+    // 只把真正覆盖整屏的帧留作“底图”，局部补丁不能当新客户端的首帧。
+    if (f.x === 0 && f.y === 0 && jpegMatchesSize(f.jpeg, f.width, f.height)) {
+      this.keyFrame = f;
+      this.keyFrameSeq = frame.seq;
+    }
+    this.frame = f;
     this.frameSeq = frame.seq;
     this.width = frame.width;
     this.height = frame.height;
@@ -79,11 +108,12 @@ export class SessionHub {
    * 旧实现直接 res.write 三连，浏览器解码慢时 Node 缓冲会堆到 2MB，
    * 画面看起来“卡住”，但输入通道仍然正常。
    */
-  pushLatest(res) {
+  pushLatest(res, preferKey) {
     if (!this.frame || res._lrWriting || res.writableEnded) return;
-    var seq = this.frameSeq;
+    var seq = preferKey && this.keyFrame ? this.keyFrameSeq : this.frameSeq;
     if (res._lrSentSeq === seq) return;
-    var f = this.frame;
+    var f = preferKey && this.keyFrame ? this.keyFrame : this.frame;
+    if (!f) return;
     var jpeg = f.jpeg;
     var head = Buffer.from(
       `--frame\r\nContent-Type: image/jpeg\r\n` +
@@ -143,7 +173,8 @@ export class SessionHub {
         Connection: "keep-alive",
       });
       this.clients.add(res);
-      if (this.frame) this.pushLatest(res);
+      if (this.keyFrame) this.pushLatest(res, true);
+      else if (this.frame) this.pushLatest(res);
       req.on("close", () => this.clients.delete(res));
       return;
     }

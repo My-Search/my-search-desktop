@@ -184,8 +184,8 @@ fn main() {
                 let fps = params
                     .get("fps")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(15)
-                    .clamp(2, 30) as u32;
+                    .unwrap_or(60)
+                    .clamp(2, 60) as u32;
                 if let Ok(mut s) = settings.lock() {
                     s.max_w = max_w;
                     s.quality = quality;
@@ -194,6 +194,10 @@ fn main() {
                 running.store(true, Ordering::SeqCst);
                 let (w, h) = capture::screen_size();
                 ok(&writer, id, json!({ "ok": true, "screenW": w, "screenH": h, "maxW": max_w, "quality": quality, "fps": fps }));
+            }
+            "capture.keyframe" => {
+                crate::capture::request_keyframe();
+                ok(&writer, id, json!({ "ok": true }));
             }
             "capture.stop" => {
                 running.store(false, Ordering::SeqCst);

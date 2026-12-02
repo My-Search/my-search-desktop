@@ -14,6 +14,13 @@ use crate::Writer;
 
 pub const MAX_CAPTURE_EDGE: i32 = 8192;
 
+/// 由服务端在新查看器接入、或链路丢帧后请求下一帧整帧，避免查看器等固定 keyframe 周期。
+static FORCE_KEYFRAME: AtomicBool = AtomicBool::new(false);
+
+pub fn request_keyframe() {
+    FORCE_KEYFRAME.store(true, Ordering::Relaxed);
+}
+
 #[derive(Clone)]
 pub struct CaptureSettings {
     pub max_w: u32,
@@ -26,7 +33,7 @@ impl Default for CaptureSettings {
         Self {
             max_w: 1600,
             quality: 80,
-            fps: 30,
+            fps: 60,
         }
     }
 }
@@ -181,21 +188,8 @@ pub fn capture_loop(
     let enc_writer = writer.clone();
     std::thread::spawn(move || {
         while let Ok(job) = job_rx.recv() {
-            let t_enc = Instant::now();
             match encode_jpeg(&job.rgb, job.enc_w, job.enc_h, job.quality) {
                 Ok(jpeg) => {
-                    let enc_ms = t_enc.elapsed().as_millis();
-                    if job.seq % 20 == 1 {
-                        eprintln!(
-                            "[ms-remote-agent] 编码帧 {} {}x{} @{},{} {}KB enc={enc_ms}ms",
-                            job.seq,
-                            job.enc_w,
-                            job.enc_h,
-                            job.x,
-                            job.y,
-                            jpeg.len() / 1024
-                        );
-                    }
                     enc_writer.frame(Frame {
                         seq: job.seq,
                         ts: job.ts,
@@ -273,8 +267,10 @@ pub fn capture_loop(
                 let force_key = prev.is_none()
                     || prev_w != w
                     || prev_h != h
-                    || since_key >= 30
-                    || last_full.elapsed() >= Duration::from_secs(2);
+                    || FORCE_KEYFRAME.swap(false, Ordering::Relaxed)
+                    // 兜底整帧只做低频恢复，不能按帧数补：
+                    // 60fps 时 30 帧只有半秒，200KB 整帧会把链路周期性卡住。
+                    || last_full.elapsed() >= Duration::from_secs(10);
                 let rect = if force_key {
                     Some((0u32, 0u32, w, h))
                 } else {
@@ -283,7 +279,7 @@ pub fn capture_loop(
                             // 桌面完全静止时 WGC 可能长期没有新帧；仍需按
                             // 固定间隔补整帧，否则中途接入的查看器只能拿到
                             // 一张局部补丁，兼容通道也无法重建画面。
-                            if last_full.elapsed() >= Duration::from_secs(2) {
+                            if last_full.elapsed() >= Duration::from_secs(5) {
                                 Some((0u32, 0u32, w, h))
                             } else {
                                 None
@@ -348,17 +344,15 @@ pub fn capture_loop(
                     since_key = since_key.saturating_add(1);
                 }
 
-                if seq % 40 == 1 {
-                    eprintln!("[ms-remote-agent] 采集帧 {seq} {w}x{h}");
-                }
             }
             Ok(None) => {
-                // WGC 暂时没有新帧（画面未变化）。每 2 秒用上一帧补一张整帧，
-                // 保证新接入的查看器和兼容通道随时能拿到完整底图。
+                // WGC 暂时没有新帧（画面未变化）。按需给新查看器/丢帧恢复补整帧；
+                // 另保留 10 秒低频兜底，兼容中途接入的兼容通道。
                 if let Some(pixels) = prev.as_ref() {
                     if prev_w > 0
                         && prev_h > 0
-                        && last_full.elapsed() >= Duration::from_secs(2)
+                        && (FORCE_KEYFRAME.swap(false, Ordering::Relaxed)
+                            || last_full.elapsed() >= Duration::from_secs(10))
                     {
                         seq = seq.wrapping_add(1);
                         let ts = SystemTime::now()
@@ -386,8 +380,7 @@ pub fn capture_loop(
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(2));
-                continue;
+                // 交给底部统一按目标帧率节流，避免静止画面时空转占满 CPU。
             }
             Err(e) => {
                 let should_log = last_error

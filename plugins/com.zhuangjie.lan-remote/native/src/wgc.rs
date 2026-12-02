@@ -6,9 +6,9 @@
 //! VideoProcessor 不可用时自动回退到原来的 CPU 缩放路径。
 
 use std::mem::ManuallyDrop;
-use std::time::Instant;
 
 use windows::core::{factory, Interface, BOOL, GUID, HRESULT};
+use windows::Foundation::TimeSpan;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -350,13 +350,19 @@ impl WgcCapture {
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &winrt_device,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
+                6,
                 windows::Graphics::SizeInt32 { Width: target_w as i32, Height: target_h as i32 },
             )
             .map_err(|e| format!("创建 WGC 帧池失败: {e}"))?;
             let session = pool
                 .CreateCaptureSession(&item)
                 .map_err(|e| format!("创建 WGC 会话失败: {e}"))?;
+            // WGC 默认 MinUpdateInterval 可能被系统按省电策略压到 30fps。显式请求
+            // 1/60 秒，否则抓屏循环再快也只能拿到约 30 帧/秒。
+            match session.SetMinUpdateInterval(TimeSpan { Duration: 16_667 }) {
+                Ok(()) => {}
+                Err(e) => eprintln!("[ms-remote-agent] WGC 设置 MinUpdateInterval 失败: {e}"),
+            }
             // 让 WGC 直接把系统光标绘进画面，查看器看到的指针位置就是对方真实位置。
             let _ = session.SetIsCursorCaptureEnabled(true);
             let _ = session.SetIsBorderRequired(false);
@@ -447,16 +453,8 @@ impl WgcCapture {
         let scale = self.scale.as_ref().ok_or("缩放上下文未就绪")?;
         scale.blit_into(&self.context, texture, &mut self.scale_buf)?;
 
-        let t_conv = Instant::now();
         let rgb = bgra_to_rgb(&self.scale_buf, dw as usize, dh as usize);
-        let conv_ms = t_conv.elapsed().as_millis();
         let (cx, cy, visible) = cursor_pos();
-
-        static FRAME_DEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = FRAME_DEBUG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n % 20 == 1 {
-            eprintln!("[ms-remote-agent] WGC GPU 缩放 {dw}x{dh} conv={conv_ms}ms");
-        }
 
         Ok(Grab {
             rgb,
@@ -524,16 +522,13 @@ impl Capturer for WgcCapture {
                 self.context.CopyResource(&staging_res, &texture_res);
             }
 
-            let t_map = Instant::now();
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
                 self.context
                     .Map(&staging_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                     .map_err(|e| format!("Map staging 纹理失败: {e}"))?;
             }
-            let map_ms = t_map.elapsed().as_millis();
 
-            let t_copy = Instant::now();
             let copy_result = (|| -> Result<(), String> {
                 if mapped.pData.is_null() {
                     return Err("Map 返回空指针".into());
@@ -553,14 +548,12 @@ impl Capturer for WgcCapture {
                 }
                 Ok(())
             })();
-            let copy_ms = t_copy.elapsed().as_millis();
 
             unsafe {
                 self.context.Unmap(&staging_res, 0);
             }
             copy_result?;
 
-            let t_down = Instant::now();
             let rgb = if dw == w && dh == h {
                 let mut rgb = vec![0u8; w * h * 3];
                 for (src, dst) in self.buf.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
@@ -572,17 +565,8 @@ impl Capturer for WgcCapture {
             } else {
                 downscale_bgra_to_rgb(&self.buf, w, h, dw, dh)
             };
-            let down_ms = t_down.elapsed().as_millis();
 
             let (cx, cy, visible) = cursor_pos();
-
-            static FRAME_DEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = FRAME_DEBUG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n % 20 == 1 {
-                eprintln!(
-                    "[ms-remote-agent] WGC 取帧 {dw}x{dh} map={map_ms}ms copy={copy_ms}ms down={down_ms}ms"
-                );
-            }
 
             Ok(Some(Grab {
                 rgb,

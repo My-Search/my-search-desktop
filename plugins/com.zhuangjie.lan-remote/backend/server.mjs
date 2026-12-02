@@ -264,7 +264,7 @@ export class ControlServer {
       this.audit({ type: "in", result: "ok", host: ip, peerName: peer.name });
       this.log("info", `${peer.name} (${ip}) 已连接并认证`);
       try {
-        await this.helper.captureStart({ maxW: 1600, quality: 80, fps: 30 });
+        await this.helper.captureStart({ maxW: 1600, quality: 80, fps: 60 });
       } catch (e) {
         const message = `抓屏启动失败：${e?.message || e}`;
         this.log("error", message);
@@ -278,6 +278,10 @@ export class ControlServer {
         return;
       }
       session.attach();
+      // 新查看器没有底图，立即让被控端补一张整帧，不再等固定 keyframe 周期。
+      void this.helper.call("capture.keyframe", {}, 3000).catch((e) => {
+        this.log("debug", `请求 keyframe 失败: ${e?.message || e}`);
+      });
     } catch (e) {
       this.log("warn", `控制连接失败: ${e?.message || e}`);
       if (!closed) {
@@ -303,11 +307,18 @@ class IncomingSession {
     this.sessionId = sessionId;
     this.log = log;
     this.closed = false;
+    this.needKeyframe = false;
   }
 
   attach() {
     this.socket.on("close", () => this.cleanup("对方断开"));
     this.socket.on("error", () => this.cleanup("网络错误"));
+    // 网络缓冲排空后如果丢过帧，补一张整帧恢复被丢掉的局部补丁。
+    this.socket.on("drain", () => {
+      if (!this.needKeyframe || this.closed) return;
+      this.needKeyframe = false;
+      void this.server.helper.call("capture.keyframe", {}, 3000).catch(() => {});
+    });
     void this.readLoop();
   }
 
@@ -343,7 +354,10 @@ class IncomingSession {
   sendFrame(frame) {
     if (this.closed) return;
     // 查看器网络/解码慢时不要把旧帧堆在 socket 里；最多保留约 1 帧，等缓冲排空后下一帧自动接上。
-    if (this.socket.writableLength > 256 * 1024) return;
+    if (this.socket.writableLength > 256 * 1024) {
+      this.needKeyframe = true;
+      return;
+    }
     const payload = Buffer.alloc(41 + frame.jpeg.length);
     payload.writeUInt32LE(frame.seq, 0);
     payload.writeBigUInt64LE(BigInt(frame.ts), 4);
