@@ -573,6 +573,15 @@ struct InstallSlot {
     plugin_id: String,
 }
 
+/// 该插件是否正处于安装 / 更新落盘阶段（此期间禁止拉起后台进程，
+/// 否则新进程会立刻重新占用插件目录，把 rename 顶回去）。
+fn install_in_progress(plugin_id: &str) -> bool {
+    INSTALLING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(plugin_id)
+}
+
 impl InstallSlot {
     fn acquire(plugin_id: &str) -> Result<Self, String> {
         let mut set = INSTALLING
@@ -661,7 +670,7 @@ fn rename_retry(from: &Path, to: &Path, attempts: u32) -> std::io::Result<()> {
             Err(e) => {
                 last = Some(e);
                 if i + 1 < attempts {
-                    std::thread::sleep(Duration::from_millis(100 + 50 * i as u64));
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             }
         }
@@ -669,6 +678,83 @@ fn rename_retry(from: &Path, to: &Path, attempts: u32) -> std::io::Result<()> {
     Err(last.unwrap_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::Other, "重命名失败")
     }))
+}
+
+/// 强杀「可执行文件位于指定目录下」的所有进程（Windows）。
+///
+/// 覆盖 Job Object 管不到的情况：插件 `exec` 出去的独立进程、被外部工具
+/// 重新拉起的辅助进程，以及安装时刚好有进程从插件目录启动。只按 exe 路径
+/// 匹配，不会误杀宿主自己；目录前缀带分隔符，避免 `com.a` 命中 `com.ab`。
+#[cfg(windows)]
+fn terminate_processes_in_dir(dir: &Path) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+
+    let mut prefix = dir.to_string_lossy().replace('/', "\\").to_lowercase();
+    if let Some(stripped) = prefix.strip_prefix("\\\\?\\") {
+        prefix = stripped.to_string();
+    }
+    if !prefix.ends_with('\\') {
+        prefix.push('\\');
+    }
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() {
+        return;
+    }
+    let mut entries: Vec<u32> = Vec::new();
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            if entry.th32ProcessID != 0 {
+                entries.push(entry.th32ProcessID);
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snapshot) };
+
+    let self_pid = std::process::id();
+    for pid in entries {
+        if pid == self_pid {
+            continue;
+        }
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            continue;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len)
+        };
+        if ok != 0 {
+            let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+            if path.starts_with(&prefix) {
+                let killed = unsafe { TerminateProcess(handle, 1) };
+                eprintln!(
+                    "[插件] 安装前强杀目录内进程 pid={pid} path={path}（结果={killed}）"
+                );
+            }
+        }
+        unsafe { CloseHandle(handle) };
+    }
 }
 
 /// 用 staging 原子替换正式目录（纯文件操作，便于单测）。
@@ -685,9 +771,9 @@ fn replace_plugin_dir(staging: &Path, dest: &Path, trash: &Path) -> Result<(), S
         std::fs::create_dir_all(parent).map_err(|e| err(format!("创建回收目录失败: {e}")))?;
     }
     // 先「挪走旧版本」而不是「删掉旧版本」：rename 是原子的，失败时旧版本仍完整。
-    rename_retry(dest, trash, 6).map_err(|e| {
+    rename_retry(dest, trash, 24).map_err(|e| {
         err(format!(
-            "替换旧版本失败（插件文件仍被占用，请退出插件后重试）: {e}"
+            "替换旧版本失败（插件文件仍被占用，请稍后重试）: {e}"
         ))
     })?;
     match std::fs::rename(staging, dest) {
@@ -750,7 +836,7 @@ fn plugin_install_inner(
         return Err(err("安装包为空"));
     }
     // 同一插件的安装串行化（自动更新与手动升级可能同时进入）
-    let _slot = InstallSlot::acquire(&plugin_id)?;
+    let slot = InstallSlot::acquire(&plugin_id)?;
 
     let root = plugins_root(app)?;
     let staging_root = root.join(".staging");
@@ -829,6 +915,16 @@ fn plugin_install_inner(
     let was_alive = backend_is_alive(&plugin_id);
     let _ = stop_backend(app, &plugin_id, true);
 
+    // Windows 上还有一类进程不在 Job 里：命令行工具被 `exec`、服务化包装、
+    // 或第三方软件（Defender / 压缩工具）扫描时映射了目录内的 exe。停 Job 后
+    // 仍需按「可执行文件路径位于插件目录」再扫一遍并强杀，随后才 rename。
+    #[cfg(windows)]
+    {
+        terminate_processes_in_dir(dest_dir.as_path());
+        std::thread::sleep(Duration::from_millis(120));
+        terminate_processes_in_dir(dest_dir.as_path());
+    }
+
     let trash = root
         .join(PLUGIN_TRASH_DIR)
         .join(format!("{plugin_id}-{stamp}"));
@@ -836,6 +932,10 @@ fn plugin_install_inner(
         let _ = remove_dir_all_retry(&staging, 3);
         return Err(e);
     }
+
+    // 落盘已结束。先释放安装占位，再按需拉起新版本：`spawn_backend`
+    // 会拒绝在安装进行中启动进程，若不先释放，更新后重启必然失败。
+    drop(slot);
 
     // 旧版本异步删除：此刻新版本已就位，删不掉（残留进程 / 扫描占用）也不影响
     // 插件运行，留给下次启动的 cleanup_install_leftovers 继续清。
@@ -2366,6 +2466,11 @@ fn append_log(app: &AppHandle, plugin_id: &str, line: &str) {
 
 /// 启动后台进程（已运行则直接返回当前状态）
 fn spawn_backend(app: &AppHandle, plugin_id: &str) -> Result<BackendState, String> {
+    // 安装 / 更新落盘期间不允许拉起进程：此时目录正在被 rename，
+    // 新进程会立刻以插件目录为 cwd 并映射 exe，导致替换失败。
+    if install_in_progress(plugin_id) {
+        return Err(err("插件正在安装/更新，暂不启动后台进程"));
+    }
     if backend_is_alive(plugin_id) {
         return Ok(backend_state(plugin_id));
     }

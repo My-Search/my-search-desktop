@@ -15,6 +15,7 @@ import {
 } from "../registry.ts";
 import type { CallRunner, PluginHostContext } from "./core.ts";
 import { disposePluginHostSession } from "./event-hub.ts";
+import { dropCachedPackage, getCachedPackage, putCachedPackage } from "./package-cache.ts";
 
 /** 插件市场目录地址 */
 export const MARKET_CATALOG_URL =
@@ -45,7 +46,7 @@ export async function updatePluginFromMarket(
   action: "install" | "update",
   confirmPluginInstall: NonNullable<PluginHostContext["confirmPluginInstall"]>
 ): Promise<{ ok: true; version: string } | { ok: false; error?: string; cancelled?: boolean }> {
-  const { marketFetchRaw, installPluginPackage } = await import("../ipc.ts");
+  const { marketFetchRaw, installPluginPackage, stopPluginBackend } = await import("../ipc.ts");
   const { readCatalogWithIntegrity, describeCatalogSignatureError } = await import("../index-signature.ts");
   const { clearUpdateAvailable } = await import("../market.ts");
   const catalogRaw = await marketFetchRaw(MARKET_PLUGIN_ID, MARKET_CATALOG_URL, "");
@@ -60,12 +61,18 @@ export async function updatePluginFromMarket(
   if (!entry) return { ok: false as const, error: `市场中未找到插件: ${id}` };
 
   const pkgUrl = entry.downloadUrl;
-  const b64 = await marketFetchRaw(MARKET_PLUGIN_ID, pkgUrl, entry.sha256);
+  // 先在内存里找「刚下载好的同版本包」：用户上次已下载、只是在确认弹窗上
+  // 点了取消/关闭，这次直接复用，不再重新拉整包。
   const { preparePackage } = await import("../install.ts");
-  const prepared = await preparePackage(b64, {
-    hostVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : null,
-    checkPermissions: isKnownPermission,
-  });
+  let prepared = getCachedPackage(id, entry.sha256);
+  if (!prepared) {
+    const b64 = await marketFetchRaw(MARKET_PLUGIN_ID, pkgUrl, entry.sha256);
+    prepared = await preparePackage(b64, {
+      hostVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : null,
+      checkPermissions: isKnownPermission,
+    });
+    putCachedPackage(id, entry.sha256, prepared);
+  }
 
   const mf = prepared.manifest;
   const existingRec = findPlugin(loadRegistry(), mf.id);
@@ -107,7 +114,17 @@ export async function updatePluginFromMarket(
   if (!confirmed) return { ok: false as const, cancelled: true };
 
   const allPerms = [...(mf.permissions ?? []), ...(mf.optionalPermissions ?? [])];
+  // 用户确认后、真正写盘前，显式停止该插件后台进程（幂等）。
+  // Rust 的 plugin_install 内部还会再停一次兜底；这里把「先停再装」变成
+  // 流程上的确定步骤，避免面板/自动更新并发把进程又拉起来占住文件。
+  try {
+    await stopPluginBackend(id);
+  } catch (e) {
+    console.warn(`[插件市场] 安装前停止后台进程失败（${id}）:`, e);
+  }
   await installPluginPackage(id, prepared.files);
+  // 装成功才丢缓存；失败/取消保留，下次点更新可直接复用同一个包重试。
+  dropCachedPackage(id);
   const reg = loadRegistry();
   const record = createPluginRecord({
     manifest: mf,
