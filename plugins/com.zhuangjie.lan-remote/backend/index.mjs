@@ -35,7 +35,7 @@ import { Helper } from "./helper.mjs";
 import { SessionHub } from "./hub.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.7";
+const PLUGIN_VERSION = "1.0.8";
 const OS = platform();
 
 /* ======================= 通道 ======================= */

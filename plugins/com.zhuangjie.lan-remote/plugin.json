@@ -2,13 +2,13 @@
   "$schema": "../../packages/plugin-types/plugin.schema.json",
   "id": "com.zhuangjie.lan-remote",
   "name": "局域网远控",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "apiVersion": 1,
   "minAppVersion": "7.10.3",
   "autoUpdate": true,
   "author": "zhuangjie",
   "description": "同一局域网内的远程桌面：控制码 + 固定/临时密码、端到端加密、历史设备一键重连、在线状态与安全日志",
-  "changelog": "1.0.7：修复“控制中”状态失真：只认真正存活的远控会话，会话窗口关闭或会话结束后自动清掉顶部横幅与绿点，不再残留历史“控制中”；历史设备与附近设备在活动中直接显示可点击的“断开”。同时压降 CPU：移除逐帧 rayon 并行扫描/颜色转换，改为单线程块级检测，默认抓屏目标降到 45fps；同一动画场景远控 helper 峰值 CPU 从约 11% 降到约 2%，帧率基本不变。",
+  "changelog": "1.0.8：修复远控键鼠手感。键盘改用虚拟键注入，解决部分窗口“鼠标能动、键盘没有反应”；会话窗口打开/点击画面会主动抢回键盘焦点，按键不再被宿主工具栏按钮截走。鼠标移动改为约 60Hz，并只保留最新位置，上一笔输入未返回时不再堆积旧坐标，拖动不再越拖越滞后。",
   "homepage": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "repository": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "icon": "icon.svg",
@@ -49,3 +49,4 @@
     "maxRestarts": 2
   }
 }
+

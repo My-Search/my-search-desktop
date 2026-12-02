@@ -25,6 +25,7 @@
     retryCount: 0,
     lastMoveAt: 0,
     pendingMove: null,
+    moveInFlight: false,
     moveTimer: null,
     pollTimer: null,
     loadTimer: null,
@@ -394,31 +395,80 @@
   }
 
   function postInput(data, keepalive) {
-    if (!state.inputUrl || state.ended) return;
+    if (!state.inputUrl || state.ended) return Promise.resolve(false);
     if (state.fallback && state.info && state.info.sessionId) {
       // MJPEG 回环 HTTP 不可用时，输入也走同一套宿主 RPC，避免只有画面没有键鼠。
-      void call("remote.input", { sessionId: state.info.sessionId, data: data }).catch(function () {
+      return Promise.resolve(
+        call("remote.input", { sessionId: state.info.sessionId, data: data })
+      ).then(function () {
+        return true;
+      }).catch(function () {
         /* 输入失败不阻塞画面；下一次事件会重试 */
+        return false;
       });
-      return;
     }
     try {
-      void fetch(state.inputUrl, {
+      return fetch(state.inputUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
         keepalive: Boolean(keepalive),
         cache: "no-store",
+      }).then(function (r) {
+        return Boolean(r && r.ok);
       }).catch(function () {
         /* 输入失败不阻塞画面；下一次事件会重试 */
+        return false;
       });
+    } catch (e) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function focusStage() {
+    var stage = $("s-stage");
+    if (!stage) return;
+    try {
+      stage.focus({ preventScroll: true });
     } catch (e) {
       /* ignore */
     }
   }
 
+  /**
+   * 鼠标移动只保留「最新位置」：上一笔 HTTP 输入还没回来时不再叠请求，
+   * 回来后再补发最后一个点。这样网络/后台稍慢时不会积压一串旧坐标，
+   * 指针不会越拖越滞后。16ms 约 60Hz，比原来的 28ms 跟手。
+   */
+  function flushMove() {
+    if (state.moveInFlight || !state.pendingMove || state.ended) return;
+    var p = state.pendingMove;
+    state.pendingMove = null;
+    state.moveInFlight = true;
+    postInput({ t: "mouse", action: "move", nx: p.nx, ny: p.ny }).then(function () {
+      state.moveInFlight = false;
+      if (state.pendingMove && !state.ended) flushMove();
+    });
+  }
+
   function sendMove(nx, ny) {
-    postInput({ t: "mouse", action: "move", nx: nx, ny: ny });
+    state.pendingMove = { nx: nx, ny: ny };
+    if (state.moveInFlight) return;
+    var now = Date.now();
+    var wait = Math.max(0, 16 - (now - state.lastMoveAt));
+    if (wait === 0) {
+      state.lastMoveAt = now;
+      flushMove();
+      return;
+    }
+    if (!state.moveTimer) {
+      state.moveTimer = setTimeout(function () {
+        state.moveTimer = null;
+        if (state.ended) return;
+        state.lastMoveAt = Date.now();
+        flushMove();
+      }, wait);
+    }
   }
 
   function mouseButton(button) {
@@ -431,31 +481,24 @@
     if (state.ended) return;
     var p = normPoint(e);
     if (!p) return;
-    var now = Date.now();
-    state.pendingMove = p;
-    if (now - state.lastMoveAt >= 28) {
-      state.lastMoveAt = now;
-      sendMove(p.nx, p.ny);
-    } else if (!state.moveTimer) {
-      state.moveTimer = setTimeout(function () {
-        state.moveTimer = null;
-        if (!state.pendingMove || state.ended) return;
-        state.lastMoveAt = Date.now();
-        sendMove(state.pendingMove.nx, state.pendingMove.ny);
-      }, 28);
-    }
+    sendMove(p.nx, p.ny);
   }
 
   function onMouseDown(e) {
     if (state.ended) return;
+    // 先让会话窗口拿到焦点，再发按下事件；否则 WebView 的键盘焦点可能还在
+    // 宿主主窗口/工具栏按钮上，按键被本地吃掉，对方收不到。
+    focusStage();
     var p = normPoint(e);
-    if (p) sendMove(p.nx, p.ny);
+    // down 本身就带坐标，native 端会先移动再按下，不再额外发一条 move，
+    // 避免 move 与 down 两个请求在慢链路上乱序。
     postInput({ t: "mouse", action: "down", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
     e.preventDefault();
   }
 
   function onMouseUp(e) {
     if (state.ended) return;
+    focusStage();
     var p = normPoint(e);
     postInput({ t: "mouse", action: "up", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
     e.preventDefault();
@@ -463,6 +506,7 @@
 
   function onWheel(e) {
     if (state.ended) return;
+    focusStage();
     var p = normPoint(e);
     var delta = e.deltaY > 0 ? -1 : 1;
     if (Math.abs(e.deltaY) > 0 && delta === 0) delta = e.deltaY > 0 ? -1 : 1;
@@ -517,7 +561,6 @@
       // 浏览器自己会退出全屏，Esc 不再发给远端。
       return;
     }
-    if (e.target && e.target.closest && e.target.closest("button")) return;
     var vk = vkFromEvent(e);
     if (!vk) return;
     if (!e.repeat) state.pressed[vk] = true;
@@ -528,7 +571,6 @@
   function onKeyUp(e) {
     if (state.ended) return;
     if (e.key === "F11") return;
-    if (e.target && e.target.closest && e.target.closest("button")) return;
     var vk = vkFromEvent(e);
     if (!vk) return;
     delete state.pressed[vk];
@@ -621,6 +663,8 @@
   function bind() {
     var stage = $("s-stage");
     stage.tabIndex = 0;
+    focusStage();
+    window.addEventListener("focus", focusStage);
     stage.addEventListener("mousemove", onMouseMove);
     stage.addEventListener("mousedown", onMouseDown);
     stage.addEventListener("mouseup", onMouseUp);
@@ -652,6 +696,9 @@
     window.addEventListener("pagehide", function () {
       clearTimeout(state.pollTimer);
       clearTimeout(state.loadTimer);
+      clearTimeout(state.moveTimer);
+      state.moveTimer = null;
+      state.pendingMove = null;
       abortStream();
       releaseObjectUrl();
       stopFallback();

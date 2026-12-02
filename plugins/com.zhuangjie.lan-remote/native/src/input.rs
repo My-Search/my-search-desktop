@@ -84,7 +84,7 @@ fn send_mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Result<(), String> {
 pub fn key(params: &Value) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+        SendInput,
     };
 
     let vk = params
@@ -100,12 +100,13 @@ pub fn key(params: &Value) -> Result<(), String> {
         .and_then(|v| v.as_bool())
         .unwrap_or_else(|| is_extended(vk));
 
-    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-    if scan == 0 {
-        return Err(format!("无法映射 VK {vk} 到扫描码"));
-    }
-
-    let mut flags = KEYEVENTF_SCANCODE;
+    // 用虚拟键（wVk）注入，而不是只发扫描码。
+    //
+    // 1.0.7 及以前用 KEYEVENTF_SCANCODE + wVk=0 + MapVirtualKeyW(vk, VK_TO_VSC)，
+    // 在 WebView2 / WinForms 等接收端会出现「鼠标能动、键盘没反应」；改成
+    // wVk=vk、wScan=0 后，普通字母/数字/回车/退格/方向键都能按虚拟键正常送达，
+    // 也能交给对方输入法处理，不再依赖对方键盘布局的物理扫描码。
+    let mut flags = 0;
     if extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
@@ -117,8 +118,8 @@ pub fn key(params: &Value) -> Result<(), String> {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: 0,
-                wScan: scan,
+                wVk: vk,
+                wScan: 0,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,

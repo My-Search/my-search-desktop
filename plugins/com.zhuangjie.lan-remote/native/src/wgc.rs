@@ -469,11 +469,21 @@ impl WgcCapture {
 
 impl Capturer for WgcCapture {
     fn grab(&mut self, max_w: u32) -> Result<Option<Grab>, String> {
-        let frame = match self.pool.TryGetNextFrame() {
+        let mut frame = match self.pool.TryGetNextFrame() {
             Ok(frame) => frame,
             // 没有新帧时 WGC 会返回空；不是致命错误。
             Err(_) => return Ok(None),
         };
+        // WGC 帧池按队列返回：如果池里积了多帧，TryGetNextFrame 拿到的是最旧
+        // 那一帧，直接处理会让画面和鼠标落后几十到上百毫秒。这里把队列里的
+        // 帧全部取出，只保留最新一帧，旧帧立即释放——宁可少画几帧，也不让
+        // 操作看到“过去”的桌面。
+        loop {
+            match self.pool.TryGetNextFrame() {
+                Ok(next) => frame = next,
+                Err(_) => break,
+            }
+        }
 
         let result = (|| -> Result<Option<Grab>, String> {
             let surface = frame.Surface().map_err(|e| format!("取帧表面失败: {e}"))?;
