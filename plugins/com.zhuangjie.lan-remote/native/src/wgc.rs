@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use windows::core::{factory, GUID, HRESULT, Interface};
+use windows::core::{factory, Interface, GUID, HRESULT};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -16,16 +16,14 @@ use windows::Win32::Foundation::{HMODULE, POINT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
-use windows::Win32::Graphics::Gdi::{
-    MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
-};
-use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
 use crate::capture::{downscale_bgra_to_rgb, Capturer, Grab};
@@ -46,10 +44,8 @@ impl WgcCapture {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
 
-            let monitor: HMONITOR = MonitorFromPoint(
-                POINT { x: 0, y: 0 },
-                MONITOR_DEFAULTTOPRIMARY,
-            );
+            let monitor: HMONITOR =
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
             if monitor.is_invalid() {
                 return Err("取主显示器句柄失败".into());
             }
@@ -119,10 +115,7 @@ impl WgcCapture {
     }
 
     fn ensure_staging(&mut self, desc: &D3D11_TEXTURE2D_DESC) -> Result<(), String> {
-        if self.staging.is_some()
-            && self.staging_w == desc.Width
-            && self.staging_h == desc.Height
-        {
+        if self.staging.is_some() && self.staging_w == desc.Width && self.staging_h == desc.Height {
             return Ok(());
         }
 
@@ -153,7 +146,7 @@ impl WgcCapture {
 }
 
 impl Capturer for WgcCapture {
-    fn grab(&mut self, max_w: u32, quality: u8) -> Result<Option<Grab>, String> {
+    fn grab(&mut self, max_w: u32) -> Result<Option<Grab>, String> {
         let frame = match self.pool.TryGetNextFrame() {
             Ok(frame) => frame,
             // 没有新帧时 WGC 会返回空；不是致命错误。
@@ -221,7 +214,11 @@ impl Capturer for WgcCapture {
             }
             copy_result?;
 
-            let dw = if max_w > 0 { (max_w as usize).min(w) } else { w };
+            let dw = if max_w > 0 {
+                (max_w as usize).min(w)
+            } else {
+                w
+            };
             let dh = ((h as f64) * (dw as f64) / (w as f64))
                 .round()
                 .max(1.0)
@@ -241,28 +238,18 @@ impl Capturer for WgcCapture {
             };
             let down_ms = t_down.elapsed().as_millis();
 
-            let t_enc = Instant::now();
-            let mut jpeg = Vec::with_capacity(dw * dh / 2);
-            let encoder = jpeg_encoder::Encoder::new(&mut jpeg, quality);
-            encoder
-                .encode(&rgb, dw as u16, dh as u16, jpeg_encoder::ColorType::Rgb)
-                .map_err(|e| format!("JPEG 编码失败: {e}"))?;
-            let enc_ms = t_enc.elapsed().as_millis();
-
             let (cx, cy, visible) = cursor_pos();
 
-            static FRAME_DEBUG: std::sync::atomic::AtomicU32 =
-                std::sync::atomic::AtomicU32::new(0);
+            static FRAME_DEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = FRAME_DEBUG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n % 2 == 0 {
+            if n % 20 == 1 {
                 eprintln!(
-                    "[ms-remote-agent] WGC 帧 {dw}x{dh} {}KB map={map_ms}ms copy={copy_ms}ms down={down_ms}ms enc={enc_ms}ms",
-                    jpeg.len() / 1024
+                    "[ms-remote-agent] WGC 取帧 {dw}x{dh} map={map_ms}ms copy={copy_ms}ms down={down_ms}ms"
                 );
             }
 
             Ok(Some(Grab {
-                jpeg,
+                rgb,
                 w: dw as u32,
                 h: dh as u32,
                 cursor_x: cx,
@@ -277,9 +264,7 @@ impl Capturer for WgcCapture {
 }
 
 fn cursor_pos() -> (i32, i32, bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CURSORINFO, CURSOR_SHOWING, GetCursorInfo,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
     let mut ci = CURSORINFO::default();
     ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
     let ok = unsafe { GetCursorInfo(&mut ci) };

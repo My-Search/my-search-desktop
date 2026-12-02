@@ -4,9 +4,10 @@
 //! 用 GDI BitBlt + Rust 面积平均缩放：兼容性最好，也避免每帧重建 14MB 位图。
 //! DXGI Desktop Duplication / Windows Graphics Capture 放到二期。
 
+use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::Writer;
@@ -23,9 +24,9 @@ pub struct CaptureSettings {
 impl Default for CaptureSettings {
     fn default() -> Self {
         Self {
-            max_w: 1280,
-            quality: 60,
-            fps: 15,
+            max_w: 1600,
+            quality: 80,
+            fps: 30,
         }
     }
 }
@@ -59,8 +60,29 @@ impl Frame {
     }
 }
 
+pub struct EncodeJob {
+    pub seq: u32,
+    pub ts: u64,
+    pub rgb: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub quality: u8,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub cursor_visible: bool,
+}
+
+fn encode_jpeg(rgb: &[u8], w: u32, h: u32, quality: u8) -> Result<Vec<u8>, String> {
+    let mut jpeg = Vec::with_capacity((w as usize) * (h as usize) / 2);
+    let encoder = jpeg_encoder::Encoder::new(&mut jpeg, quality);
+    encoder
+        .encode(rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| format!("JPEG 编码失败: {e}"))?;
+    Ok(jpeg)
+}
+
 pub struct Grab {
-    pub jpeg: Vec<u8>,
+    pub rgb: Vec<u8>,
     pub w: u32,
     pub h: u32,
     pub cursor_x: i32,
@@ -69,7 +91,7 @@ pub struct Grab {
 }
 
 pub trait Capturer {
-    fn grab(&mut self, max_w: u32, quality: u8) -> Result<Option<Grab>, String>;
+    fn grab(&mut self, max_w: u32) -> Result<Option<Grab>, String>;
 }
 
 #[cfg(windows)]
@@ -91,15 +113,8 @@ pub fn init_process() -> Result<(), String> {
 
 #[cfg(windows)]
 pub fn screen_size() -> (i32, i32) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
-    };
-    unsafe {
-        (
-            GetSystemMetrics(SM_CXSCREEN),
-            GetSystemMetrics(SM_CYSCREEN),
-        )
-    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
 #[cfg(not(windows))]
@@ -109,9 +124,7 @@ pub fn screen_size() -> (i32, i32) {
 
 #[cfg(windows)]
 pub fn cursor_info() -> Value {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CURSORINFO, CURSOR_SHOWING, GetCursorInfo,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
     let mut ci = CURSORINFO::default();
     ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
     let ok = unsafe { GetCursorInfo(&mut ci) };
@@ -129,11 +142,50 @@ pub fn cursor_info() -> Value {
 }
 
 #[cfg(windows)]
-pub fn capture_loop(settings: Arc<Mutex<CaptureSettings>>, running: Arc<AtomicBool>, writer: Writer) {
+pub fn capture_loop(
+    settings: Arc<Mutex<CaptureSettings>>,
+    running: Arc<AtomicBool>,
+    writer: Writer,
+) {
     let mut seq: u32 = 0;
     let mut last_error: Option<Instant> = None;
     let mut was_running = false;
     let mut ctx: Option<Box<dyn Capturer>> = None;
+
+    // JPEG 编码独立线程：抓屏线程只负责取帧/缩放，编码与下一次取帧重叠。
+    // 队列长度 1，编码跟不上时丢弃新帧而不是无限积压，保证低延迟。
+    let (job_tx, job_rx) = mpsc::sync_channel::<EncodeJob>(1);
+    let enc_writer = writer.clone();
+    std::thread::spawn(move || {
+        while let Ok(job) = job_rx.recv() {
+            let t_enc = Instant::now();
+            match encode_jpeg(&job.rgb, job.w, job.h, job.quality) {
+                Ok(jpeg) => {
+                    let enc_ms = t_enc.elapsed().as_millis();
+                    if job.seq % 20 == 1 {
+                        eprintln!(
+                            "[ms-remote-agent] 编码帧 {} {}x{} {}KB enc={enc_ms}ms",
+                            job.seq,
+                            job.w,
+                            job.h,
+                            jpeg.len() / 1024
+                        );
+                    }
+                    enc_writer.frame(Frame {
+                        seq: job.seq,
+                        ts: job.ts,
+                        w: job.w,
+                        h: job.h,
+                        cursor_x: job.cursor_x,
+                        cursor_y: job.cursor_y,
+                        cursor_visible: job.cursor_visible,
+                        jpeg,
+                    });
+                }
+                Err(e) => enc_writer.event("encode_error", &e),
+            }
+        }
+    });
 
     loop {
         if !running.load(Ordering::SeqCst) {
@@ -159,10 +211,10 @@ pub fn capture_loop(settings: Arc<Mutex<CaptureSettings>>, running: Arc<AtomicBo
 
         let started = Instant::now();
         let result = match ctx.as_mut() {
-            Some(c) => c.grab(max_w, quality),
+            Some(c) => c.grab(max_w),
             None => match new_capturer() {
                 Ok(mut c) => {
-                    let r = c.grab(max_w, quality);
+                    let r = c.grab(max_w);
                     ctx = Some(c);
                     r
                 }
@@ -177,23 +229,39 @@ pub fn capture_loop(settings: Arc<Mutex<CaptureSettings>>, running: Arc<AtomicBo
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
-                writer.frame(Frame {
+                let crate::capture::Grab {
+                    rgb,
+                    w,
+                    h,
+                    cursor_x,
+                    cursor_y,
+                    cursor_visible,
+                } = g;
+                let job = EncodeJob {
                     seq,
                     ts,
-                    w: g.w,
-                    h: g.h,
-                    cursor_x: g.cursor_x,
-                    cursor_y: g.cursor_y,
-                    cursor_visible: g.cursor_visible,
-                    jpeg: g.jpeg,
-                });
-                if seq % 20 == 1 {
-                    eprintln!("[ms-remote-agent] 帧 {seq} {}x{}", g.w, g.h);
+                    rgb,
+                    w,
+                    h,
+                    quality,
+                    cursor_x,
+                    cursor_y,
+                    cursor_visible,
+                };
+                match job_tx.try_send(job) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        // 编码线程还在处理上一帧，丢掉这一帧，避免延迟越积越大。
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                }
+                if seq % 40 == 1 {
+                    eprintln!("[ms-remote-agent] 采集帧 {seq} {w}x{h}");
                 }
             }
             Ok(None) => {
                 // WGC 暂时没有新帧（画面未变化），短暂让出 CPU。
-                std::thread::sleep(Duration::from_millis(4));
+                std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
             Err(e) => {
@@ -233,7 +301,11 @@ fn new_capturer() -> Result<Box<dyn Capturer>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn capture_loop(_settings: Arc<Mutex<CaptureSettings>>, _running: Arc<AtomicBool>, _writer: Writer) {
+pub fn capture_loop(
+    _settings: Arc<Mutex<CaptureSettings>>,
+    _running: Arc<AtomicBool>,
+    _writer: Writer,
+) {
     eprintln!("[ms-remote-agent] 当前平台未实现抓屏");
 }
 
@@ -252,8 +324,7 @@ struct CaptureCtx {
 impl CaptureCtx {
     fn new() -> Result<Self, String> {
         use windows_sys::Win32::Graphics::Gdi::{
-            CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC,
-            SelectObject,
+            CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, SelectObject,
         };
 
         let (sw, sh) = screen_size();
@@ -294,9 +365,7 @@ impl CaptureCtx {
     }
 
     fn release(&mut self) {
-        use windows_sys::Win32::Graphics::Gdi::{
-            DeleteDC, DeleteObject, ReleaseDC, SelectObject,
-        };
+        use windows_sys::Win32::Graphics::Gdi::{DeleteDC, DeleteObject, ReleaseDC, SelectObject};
         unsafe {
             if !self.mem_dc.is_null() && !self.old.is_null() {
                 SelectObject(self.mem_dc, self.old);
@@ -328,24 +397,24 @@ impl CaptureCtx {
         Ok(())
     }
 
-    fn grab_frame(
-        &mut self,
-        max_w: u32,
-        quality: u8,
-    ) -> Result<(Vec<u8>, u32, u32, i32, i32, bool), String> {
+    fn grab_frame(&mut self, max_w: u32) -> Result<(Vec<u8>, u32, u32, i32, i32, bool), String> {
         use windows_sys::Win32::Graphics::Gdi::{
-            BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, GetDIBits, SRCCOPY, SetStretchBltMode,
-            StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
+            GetDIBits, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            COLORONCOLOR, DIB_RGB_COLORS, SRCCOPY,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            CURSORINFO, CURSOR_SHOWING, GetCursorInfo,
+            GetCursorInfo, CURSORINFO, CURSOR_SHOWING,
         };
 
         self.ensure_size()?;
 
         let sw = self.sw;
         let sh = self.sh;
-        let dw = if max_w > 0 { (max_w as i32).min(sw) } else { sw };
+        let dw = if max_w > 0 {
+            (max_w as i32).min(sw)
+        } else {
+            sw
+        };
         let dh = (((sh as f64) * (dw as f64) / (sw as f64)).round() as i32)
             .max(1)
             .min(sh);
@@ -411,25 +480,11 @@ impl CaptureCtx {
             };
             let conv_ms = t_conv.elapsed().as_millis();
 
-            let t_enc = Instant::now();
-            let mut jpeg = Vec::with_capacity((dw as usize) * (dh as usize) / 2);
-            let encoder = jpeg_encoder::Encoder::new(&mut jpeg, quality);
-            encoder
-                .encode(
-                    &rgb,
-                    dw as u16,
-                    dh as u16,
-                    jpeg_encoder::ColorType::Rgb,
-                )
-                .map_err(|e| format!("JPEG 编码失败: {e}"))?;
-            let enc_ms = t_enc.elapsed().as_millis();
-
-            static FRAME_DEBUG: std::sync::atomic::AtomicU32 =
-                std::sync::atomic::AtomicU32::new(0);
+            static FRAME_DEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = FRAME_DEBUG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if n % 20 == 0 {
                 eprintln!(
-                    "[ms-remote-agent] 耗时 blit={blit_ms}ms dib={dib_ms}ms conv={conv_ms}ms enc={enc_ms}ms size={dw}x{dh}"
+                    "[ms-remote-agent] 耗时 blit={blit_ms}ms dib={dib_ms}ms conv={conv_ms}ms size={dw}x{dh}"
                 );
             }
 
@@ -443,7 +498,7 @@ impl CaptureCtx {
                 (0, 0)
             };
 
-            Ok((jpeg, dw as u32, dh as u32, cx, cy, visible))
+            Ok((rgb, dw as u32, dh as u32, cx, cy, visible))
         }
     }
 }
@@ -457,10 +512,10 @@ impl Drop for CaptureCtx {
 
 #[cfg(windows)]
 impl Capturer for CaptureCtx {
-    fn grab(&mut self, max_w: u32, quality: u8) -> Result<Option<Grab>, String> {
-        self.grab_frame(max_w, quality).map(|(jpeg, w, h, cx, cy, visible)| {
+    fn grab(&mut self, max_w: u32) -> Result<Option<Grab>, String> {
+        self.grab_frame(max_w).map(|(rgb, w, h, cx, cy, visible)| {
             Some(Grab {
-                jpeg,
+                rgb,
                 w,
                 h,
                 cursor_x: cx,
@@ -473,67 +528,84 @@ impl Capturer for CaptureCtx {
 
 /// BGRA 面积平均缩放到 RGB。2560x1440 -> 1280x720 时每像素只采样 4 个点，
 /// 比逐像素双线性快得多，同时避免直接丢点造成的文字锯齿。
-pub(crate) fn downscale_bgra_to_rgb(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+pub(crate) fn downscale_bgra_to_rgb(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+) -> Vec<u8> {
     let mut dst = vec![0u8; dw * dh * 3];
 
     // 最常见的是 2560x1440 -> 1280x720（精确 2x），单独走无除法的 2x2 平均。
     if sw == dw * 2 && sh == dh * 2 {
-        for dy in 0..dh {
-            let row0 = (dy * 2) * sw * 4;
-            let row1 = row0 + sw * 4;
-            let out_row = dy * dw * 3;
-            for dx in 0..dw {
-                let i0 = row0 + dx * 8;
-                let i1 = row1 + dx * 8;
-                let o = out_row + dx * 3;
-                let b = (src[i0] as u32
-                    + src[i0 + 4] as u32
-                    + src[i1] as u32
-                    + src[i1 + 4] as u32)
-                    / 4;
-                let g = (src[i0 + 1] as u32
-                    + src[i0 + 5] as u32
-                    + src[i1 + 1] as u32
-                    + src[i1 + 5] as u32)
-                    / 4;
-                let r = (src[i0 + 2] as u32
-                    + src[i0 + 6] as u32
-                    + src[i1 + 2] as u32
-                    + src[i1 + 6] as u32)
-                    / 4;
-                dst[o] = r as u8;
-                dst[o + 1] = g as u8;
-                dst[o + 2] = b as u8;
-            }
-        }
+        dst.par_chunks_mut(dw * 3)
+            .enumerate()
+            .for_each(|(dy, out_row)| {
+                let row0 = (dy * 2) * sw * 4;
+                let row1 = row0 + sw * 4;
+                for dx in 0..dw {
+                    let i0 = row0 + dx * 8;
+                    let i1 = row1 + dx * 8;
+                    let o = dx * 3;
+                    let b =
+                        (src[i0] as u32 + src[i0 + 4] as u32 + src[i1] as u32 + src[i1 + 4] as u32)
+                            / 4;
+                    let g = (src[i0 + 1] as u32
+                        + src[i0 + 5] as u32
+                        + src[i1 + 1] as u32
+                        + src[i1 + 5] as u32)
+                        / 4;
+                    let r = (src[i0 + 2] as u32
+                        + src[i0 + 6] as u32
+                        + src[i1 + 2] as u32
+                        + src[i1 + 6] as u32)
+                        / 4;
+                    out_row[o] = r as u8;
+                    out_row[o + 1] = g as u8;
+                    out_row[o + 2] = b as u8;
+                }
+            });
         return dst;
     }
 
-    for dy in 0..dh {
-        let y0 = dy * sh / dh;
-        let y1 = ((dy + 1) * sh / dh).max(y0 + 1).min(sh);
-        for dx in 0..dw {
+    // 非整数倍缩放：先把每个目标像素对应的源区间算好，再按行并行采样。
+    // 面积平均比双线性更能保住文字边缘，但单线程在 2560x1440 上要 40~60ms，
+    // 这里把行拆到 rayon 线程池，8 核通常能压到 5~10ms。
+    let x_ranges: Vec<(usize, usize)> = (0..dw)
+        .map(|dx| {
             let x0 = dx * sw / dw;
             let x1 = ((dx + 1) * sw / dw).max(x0 + 1).min(sw);
-            let mut r: u32 = 0;
-            let mut g: u32 = 0;
-            let mut b: u32 = 0;
-            let mut n: u32 = 0;
-            for y in y0..y1 {
-                let row = y * sw * 4;
-                for x in x0..x1 {
-                    let i = row + x * 4;
-                    b += src[i] as u32;
-                    g += src[i + 1] as u32;
-                    r += src[i + 2] as u32;
-                    n += 1;
+            (x0, x1)
+        })
+        .collect();
+
+    dst.par_chunks_mut(dw * 3)
+        .enumerate()
+        .for_each(|(dy, out_row)| {
+            let y0 = dy * sh / dh;
+            let y1 = ((dy + 1) * sh / dh).max(y0 + 1).min(sh);
+            for dx in 0..dw {
+                let (x0, x1) = x_ranges[dx];
+                let mut r: u32 = 0;
+                let mut g: u32 = 0;
+                let mut b: u32 = 0;
+                let mut n: u32 = 0;
+                for y in y0..y1 {
+                    let row = y * sw * 4;
+                    for x in x0..x1 {
+                        let i = row + x * 4;
+                        b += src[i] as u32;
+                        g += src[i + 1] as u32;
+                        r += src[i + 2] as u32;
+                        n += 1;
+                    }
                 }
+                let o = dx * 3;
+                out_row[o] = (r / n.max(1)) as u8;
+                out_row[o + 1] = (g / n.max(1)) as u8;
+                out_row[o + 2] = (b / n.max(1)) as u8;
             }
-            let o = (dy * dw + dx) * 3;
-            dst[o] = (r / n.max(1)) as u8;
-            dst[o + 1] = (g / n.max(1)) as u8;
-            dst[o + 2] = (b / n.max(1)) as u8;
-        }
-    }
+        });
     dst
 }

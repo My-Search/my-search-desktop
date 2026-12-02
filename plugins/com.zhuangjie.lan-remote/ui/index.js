@@ -23,6 +23,8 @@
     offs: [],
     lastToastAt: 0,
     settingsDirty: false,
+    lastStatusKey: "",
+    refreshing: false,
   };
 
   function alive() {
@@ -392,11 +394,20 @@
 
   function applyStatus(st) {
     if (!st || typeof st !== "object") return;
+    // 宿主后台更新/重连时会重复下发同一份状态；不比较就直接 renderShell
+    // 会每 5 秒重排一次历史/设备/日志列表，表现为界面“卡一下”。
+    var key = "";
+    try { key = JSON.stringify(st); } catch (e) { /* ignore */ }
+    if (key && key === state.lastStatusKey) return;
+    state.lastStatusKey = key;
     state.status = st;
     renderShell();
   }
 
   async function refresh(silent) {
+    if (state.refreshing) return;
+    if (document.hidden) return;
+    state.refreshing = true;
     try {
       var st = await call("status");
       if (!alive()) return;
@@ -404,6 +415,8 @@
       applyStatus(st);
     } catch (e) {
       if (!silent) toast("刷新状态失败：" + errorText(e), true);
+    } finally {
+      state.refreshing = false;
     }
   }
 
@@ -909,9 +922,9 @@
     await refresh(true);
     subscribe();
     state.pollTimer = setInterval(function () {
-      if (document.hidden) return;
+      if (document.hidden || state.busy || state.modal) return;
       void refresh(true);
-    }, 5000);
+    }, 12000);
     state.countdownTimer = setInterval(function () {
       var ctl = currentControl();
       if (ctl && ctl.tempExpiresAt) $("temp-countdown").textContent = countdownText(ctl.tempExpiresAt);

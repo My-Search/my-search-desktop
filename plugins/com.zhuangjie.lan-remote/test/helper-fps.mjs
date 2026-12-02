@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 
+const maxW = Number(process.env.LR_MAXW || 1600);
+const quality = Number(process.env.LR_QUALITY || 80);
+const fps = Number(process.env.LR_FPS || 30);
+const limit = Number(process.env.LR_FRAMES || 8);
 const exe = path.resolve("native/target/release/ms-remote-agent.exe");
 const child = spawn(exe, [], { stdio: ["pipe", "pipe", "pipe"] });
 let buf = Buffer.alloc(0);
@@ -25,7 +29,7 @@ child.stdout.on("data", (chunk) => {
       const len = body.readUInt32LE(30);
       frames++;
       console.log(`frame ${seq} ${w}x${h} ${len}B dt=${Date.now() - t0}ms`);
-      if (frames >= 8) {
+      if (frames >= limit) {
         child.stdin.write(JSON.stringify({ id: 4, cmd: "capture.stop" }) + "\n");
         setTimeout(() => child.stdin.write(JSON.stringify({ id: 5, cmd: "shutdown" }) + "\n"), 200);
       }
@@ -35,9 +39,9 @@ child.stdout.on("data", (chunk) => {
 child.on("exit", (code) => console.log("exit", code));
 child.stdin.write(JSON.stringify({ id: 1, cmd: "hello" }) + "\n");
 setTimeout(() => {
-  child.stdin.write(JSON.stringify({ id: 2, cmd: "capture.start", params: { maxW: 1280, quality: 60, fps: 20 } }) + "\n");
+  child.stdin.write(JSON.stringify({ id: 2, cmd: "capture.start", params: { maxW, quality, fps } }) + "\n");
 }, 300);
 setTimeout(() => {
   console.log("timeout");
   child.kill();
-}, 8000);
+}, 12000);

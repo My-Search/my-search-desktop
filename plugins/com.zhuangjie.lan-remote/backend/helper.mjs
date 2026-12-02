@@ -146,7 +146,7 @@ export class Helper extends EventEmitter {
     return Buffer.from(String(r?.data ?? ""), "base64");
   }
 
-  async captureStart({ maxW = 1280, quality = 60, fps = 20 } = {}) {
+  async captureStart({ maxW = 1600, quality = 80, fps = 30 } = {}) {
     return await this.call("capture.start", { maxW, quality, fps });
   }
 

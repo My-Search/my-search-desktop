@@ -40,13 +40,13 @@
 }
 .s-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .s-brand-mark {
-  width: 34px; height: 34px; flex: none;
+  width: 40px; height: 40px; flex: none;
   display: grid; place-items: center;
-  border-radius: 10px;
+  border-radius: 12px;
   background: linear-gradient(135deg, #4f8cff, #775cff);
   box-shadow: 0 0 18px rgba(91, 134, 255, .32);
 }
-.s-brand-mark svg { width: 24px; height: 24px; display: block; }
+.s-brand-mark svg { width: 30px; height: 30px; display: block; }
 .s-brand-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .s-brand-text strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-brand-text span { display: flex; align-items: center; gap: 6px; color: var(--s-muted); font-size: 9.5px; }

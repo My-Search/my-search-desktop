@@ -2,13 +2,13 @@
   "$schema": "../../packages/plugin-types/plugin.schema.json",
   "id": "com.zhuangjie.lan-remote",
   "name": "局域网远控",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "apiVersion": 1,
   "minAppVersion": "7.10.3",
-  "autoUpdate": true,
+  "autoUpdate": false,
   "author": "zhuangjie",
   "description": "同一局域网内的远程桌面：控制码 + 固定/临时密码、端到端加密、历史设备一键重连、在线状态与安全日志",
-  "changelog": "1.0.2：Logo 改为内联 SVG，修复宿主把 detailView 的 HTML 插入主窗口后相对图片路径失效导致的图裂。1.0.1：后台编译为独立 exe，修复目标机未装 Node 时无法启动；主面板适配宿主深色/浅色主题 token；修正 Logo 路径。1.0.0：首个版本。",
+  "changelog": "1.0.3：远控默认提升到 1600×900 / quality 80 / 30fps，抓屏缩放并行化并把 JPEG 编码移到独立线程（实测约 28-30fps）；前端状态轮询降到 12 秒并做差异渲染，避免重复重排；Logo 放大并去掉内层渐变底，改为白色图标；关闭后台静默自动更新，改为提示后手动更新，避免 22MB 包后台解压造成卡顿。1.0.2：Logo 内联 SVG 修复图裂。1.0.1：后台独立 exe、主题 token 修复。1.0.0：首个版本。",
   "homepage": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "repository": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "icon": "icon.svg",
@@ -36,7 +36,9 @@
   },
   "backend": {
     "entry": "backend/run.cmd",
-    "command": ["backend/ms-remote-backend.exe"],
+    "command": [
+      "backend/ms-remote-backend.exe"
+    ],
     "protocol": "jsonrpc-stdio",
     "autostart": "always",
     "closeBehavior": "minimize",
