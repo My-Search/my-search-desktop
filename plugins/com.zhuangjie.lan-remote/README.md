@@ -22,7 +22,7 @@ Windows 局域网内的远程桌面插件：同一网段内输入对方的**控�
 
 ### 方式 A：安装 `.mspp`（推荐）
 
-1. 在应用「设置 → 插件」中安装 `dist/com.zhuangjie.lan-remote-1.0.5.mspp`（或从插件市场搜索「局域网远控」）。
+1. 在应用「设置 → 插件」中安装 `dist/com.zhuangjie.lan-remote-1.0.6.mspp`（或从插件市场搜索「局域网远控」）。
 2. 搜索「远控」或「局域网远控」打开插件。
 3. 首次使用会请求 `ui.inlay`、`ui.window`、`ui.notify`、`backend.spawn` 权限，请允许。
 
