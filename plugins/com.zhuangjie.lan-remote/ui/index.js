@@ -16,6 +16,7 @@
     settings: null,
     page: "home",
     mode: "temp",
+    quality: "hd",
     busy: false,
     modal: null,
     pollTimer: null,
@@ -384,6 +385,7 @@
       $("set-listen-port").value = String(svc.listenPortConfigured || svc.listenPort || "");
       $("set-udp-port").value = String(svc.udpPort || "");
       $("set-rotate").value = String(ctl.rotateMinutes || 30);
+      if ($("set-quality") && st.captureQuality) $("set-quality").value = st.captureQuality.quality || "hd";
     }
   }
 
@@ -395,6 +397,7 @@
     $("set-listen-port").value = String(settings.listenPort || "");
     $("set-udp-port").value = String(settings.udpPort || "");
     $("set-rotate").value = String(settings.rotateMinutes || 30);
+    if ($("set-quality")) $("set-quality").value = settings.captureQuality || "hd";
     state.settingsDirty = false;
   }
 
@@ -535,6 +538,7 @@
         code: code,
         authMode: state.mode,
         password: password,
+        quality: state.quality,
       });
       if (!r || !r.ok) {
         setConnectError(friendlyError(r && r.code, r && r.message));
@@ -560,6 +564,7 @@
       port: Number(h.port) || 0,
       code: h.lastCode || "",
       authMode: authMode,
+      quality: state.quality,
       // 用户重新输入密码时不带旧 epoch：让服务端用当前临时密码验证，
       // 否则旧的 epoch 会在本地预检阶段再次被判为过期。
       passwordEpoch: password ? 0 : (h.passwordEpoch || 0),
@@ -763,6 +768,7 @@
       listenPort: Number($("set-listen-port").value),
       udpPort: Number($("set-udp-port").value),
       rotateMinutes: Number($("set-rotate").value),
+      captureQuality: $("set-quality") ? $("set-quality").value : "hd",
     };
     if (!body.deviceName) { toast("设备名称不能为空", true); return; }
     try {
@@ -862,13 +868,21 @@
         renderConnectMode();
       });
     });
+    Array.prototype.forEach.call(document.querySelectorAll("#connect-quality button"), function (btn) {
+      btn.addEventListener("click", function () {
+        state.quality = btn.getAttribute("data-quality") || "hd";
+        Array.prototype.forEach.call(document.querySelectorAll("#connect-quality button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+      });
+    });
     $("password-eye").addEventListener("click", function () {
       var input = $("connect-password");
       input.type = input.type === "password" ? "text" : "password";
     });
 
     $("settings-save").addEventListener("click", function () { void saveSettings(); });
-    ["set-name", "set-service", "set-allow", "set-listen-port", "set-udp-port", "set-rotate"].forEach(function (id) {
+    ["set-name", "set-service", "set-allow", "set-listen-port", "set-udp-port", "set-rotate", "set-quality"].forEach(function (id) {
       var el = $(id);
       if (!el) return;
       el.addEventListener("input", function () { state.settingsDirty = true; });

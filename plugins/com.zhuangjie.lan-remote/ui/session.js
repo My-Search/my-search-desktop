@@ -17,6 +17,8 @@
     inputUrl: "",
     streamUrl: "",
     screen: { width: 0, height: 0 },
+    quality: "hd",
+    qualityBusy: false,
     startedAt: 0,
     ended: false,
     loading: true,
@@ -98,6 +100,9 @@
     $("s-host").textContent = (info.host || "") + (info.port ? ":" + info.port : "");
     $("s-resolution").textContent = (state.screen.width || "—") + " × " + (state.screen.height || "—");
     $("s-session-id").textContent = "SESSION " + (info.sessionId || "");
+    var q = info.quality || {};
+    state.quality = q.quality || "hd";
+    if ($("s-quality")) $("s-quality").value = state.quality;
   }
 
   function releaseObjectUrl() {
@@ -596,6 +601,28 @@
     btn.querySelector("use").setAttribute("href", isFull ? "#s-exit" : "#s-expand");
   }
 
+  async function changeQuality(preset) {
+    if (state.ended || state.qualityBusy) return;
+    var select = $("s-quality");
+    if (!select) return;
+    var previous = state.quality;
+    state.qualityBusy = true;
+    select.disabled = true;
+    try {
+      var r = await call("remote.setQuality", { quality: preset });
+      if (!r || !r.ok) throw new Error((r && r.message) || "画质切换失败");
+      state.quality = (r.quality && r.quality.quality) || preset;
+      select.value = state.quality;
+      toast("画质已切换为" + ((r.quality && r.quality.label) || preset));
+    } catch (e) {
+      select.value = previous;
+      toast("画质切换失败：" + (e && e.message ? e.message : e), true);
+    } finally {
+      state.qualityBusy = false;
+      select.disabled = false;
+    }
+  }
+
   async function disconnect(reason) {
     if (state.ended) {
       closeWindow();
@@ -683,6 +710,11 @@
     document.addEventListener("fullscreenchange", updateFullscreenButton);
 
     $("s-fullscreen").addEventListener("click", toggleFullscreen);
+    if ($("s-quality")) {
+      $("s-quality").addEventListener("change", function () {
+        void changeQuality(this.value);
+      });
+    }
     $("s-disconnect").addEventListener("click", function () { void disconnect("你已断开远控"); });
     $("s-retry").addEventListener("click", function () {
       state.ended = false;

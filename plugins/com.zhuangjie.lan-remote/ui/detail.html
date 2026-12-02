@@ -182,6 +182,15 @@
             </div>
           </div>
 
+          <div class="lr-mode-row">
+            <span>画质</span>
+            <div class="lr-segmented" id="connect-quality">
+              <button type="button" data-quality="fluid">流畅</button>
+              <button type="button" data-quality="hd" class="active">高清</button>
+              <button type="button" data-quality="original">原画</button>
+            </div>
+          </div>
+
           <label class="lr-field">
             <span id="password-label">临时密码</span>
             <div class="lr-password-line">
@@ -265,6 +274,13 @@
               <option value="10">每 10 分钟</option>
               <option value="30">每 30 分钟</option>
               <option value="60">每 60 分钟</option>
+            </select>
+          </label>
+          <label class="lr-field"><span>被控画质</span>
+            <select id="set-quality">
+              <option value="fluid">流畅 · 1280 宽</option>
+              <option value="hd">高清 · 1600 宽</option>
+              <option value="original">原画 · 原生分辨率</option>
             </select>
           </label>
           <div class="lr-settings-actions">

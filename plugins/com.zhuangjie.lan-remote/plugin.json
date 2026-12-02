@@ -2,13 +2,13 @@
   "$schema": "../../packages/plugin-types/plugin.schema.json",
   "id": "com.zhuangjie.lan-remote",
   "name": "局域网远控",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "apiVersion": 1,
   "minAppVersion": "7.10.3",
   "autoUpdate": true,
   "author": "zhuangjie",
   "description": "同一局域网内的远程桌面：控制码 + 固定/临时密码、端到端加密、历史设备一键重连、在线状态与安全日志",
-  "changelog": "1.0.10：修复远控画面不完整。WGC 帧池此前固定为 1600×900，小于被控端显示器时只会截取左上角；现改为显示器完整尺寸，再缩放到 1280 宽，完整画面不再丢失任务栏/右侧内容。固定密码偶发密码错误也一并修复：fixed 凭据的 proof 改用挑战发出时的 epoch 校验，不再受临时密码轮换影响。",
+  "changelog": "1.0.11：新增画质选择：流畅（1280/q70）、高清（1600/q85）、原画（原生分辨率/q92），可在连接前和会话中切换；高清/原画显著改善文字和图像清晰度。原画不缩放，直接使用被控端显示器原生分辨率；大屏或网络较弱时建议选流畅。1.0.10 修复完整帧池和固定密码 epoch。",
   "homepage": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "repository": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "icon": "icon.svg",
@@ -49,5 +49,6 @@
     "maxRestarts": 2
   }
 }
+
 
 

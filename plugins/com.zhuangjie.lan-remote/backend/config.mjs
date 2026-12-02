@@ -27,6 +27,7 @@ import {
   isValidControlCode,
   normalizeControlCode,
 } from "./codes.mjs";
+import { normalizeCaptureQuality } from "./quality.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.MS_PLUGIN_DATA_DIR || join(HERE, "..", ".data");
@@ -78,6 +79,7 @@ export function defaultConfig() {
     rotateMinutes: DEFAULT_ROTATE_MINUTES,
     serviceEnabled: true,
     allowControl: true,
+    captureQuality: "hd",
     listenPort: DEFAULT_LISTEN_PORT,
     udpPort: DEFAULT_UDP_PORT,
   };
@@ -112,6 +114,7 @@ export function normalizeConfig(raw) {
     rotateMinutes: [10, 30, 60].includes(Number(src.rotateMinutes)) ? Number(src.rotateMinutes) : DEFAULT_ROTATE_MINUTES,
     serviceEnabled: src.serviceEnabled !== false,
     allowControl: src.allowControl !== false,
+    captureQuality: normalizeCaptureQuality(src.captureQuality),
     listenPort: normalizePort(src.listenPort, DEFAULT_LISTEN_PORT),
     udpPort: normalizePort(src.udpPort, DEFAULT_UDP_PORT),
   };

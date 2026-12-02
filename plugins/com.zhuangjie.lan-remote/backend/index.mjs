@@ -33,9 +33,10 @@ import { connectRemote, RemoteSession } from "./client.mjs";
 import { Discovery, externalIPv4Interfaces } from "./discovery.mjs";
 import { Helper } from "./helper.mjs";
 import { SessionHub } from "./hub.mjs";
+import { normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.10";
+const PLUGIN_VERSION = "1.0.11";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -87,6 +88,32 @@ function sessionLive(session) {
 
 function liveActiveOut() {
   return sessionLive(activeOut) ? activeOut : null;
+}
+
+function requestQualityChange(out, preset) {
+  const session = out?.session;
+  if (!sessionLive(session)) return Promise.resolve({ ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+  if (!CAPTURE_PRESETS[preset]) return Promise.resolve({ ok: false, code: "E_QUALITY", message: "不支持的画质档位" });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      session.off("quality", onQuality);
+      resolve(value);
+    };
+    const onQuality = (data) => {
+      if (data && data.ok) {
+        finish({ ok: true, quality: data.quality || publicQuality(preset) });
+      } else {
+        finish({ ok: false, code: data?.code || "E_QUALITY", message: data?.message || "画质切换失败" });
+      }
+    };
+    const timer = setTimeout(() => finish({ ok: false, code: "E_TIMEOUT", message: "画质切换超时" }), 6000);
+    session.once("quality", onQuality);
+    if (!session.sendQuality(preset)) finish({ ok: false, code: "E_NETWORK", message: "画质指令发送失败" });
+  });
 }
 
 /**
@@ -181,6 +208,7 @@ function status() {
     ok: true,
     version: PLUGIN_VERSION,
     device: { id: cfg.deviceId, name: cfg.deviceName, addresses: addresses(), os: OS },
+    captureQuality: publicQuality(cfg.captureQuality),
     control: publicControl(cfg),
     service: {
       enabled: cfg.serviceEnabled,
@@ -390,6 +418,7 @@ async function doConnect(params) {
       password,
       authKey,
       passwordEpoch: target.passwordEpoch,
+      quality: normalizeCaptureQuality(p.quality),
     });
   } catch (e) {
     const code = e?.code || "E_NETWORK";
@@ -509,6 +538,7 @@ async function doConnect(params) {
       host: target.host,
       port: target.port,
       screen: session.screen,
+      quality: session.quality,
       ...urls,
     },
   };
@@ -526,6 +556,11 @@ function applySettings(params) {
   }
   if ("serviceEnabled" in p) next.serviceEnabled = p.serviceEnabled !== false;
   if ("allowControl" in p) next.allowControl = p.allowControl !== false;
+  if ("captureQuality" in p) {
+    const q = normalizeCaptureQuality(p.captureQuality);
+    if (!publicQuality(q)) throw new Error("画质档位不合法");
+    next.captureQuality = q;
+  }
   if ("rotateMinutes" in p) {
     const n = Number(p.rotateMinutes);
     if (![10, 30, 60].includes(n)) throw new Error("临时密码轮换周期只支持 10/30/60 分钟");
@@ -607,6 +642,7 @@ async function handle(id, method, params) {
         serviceEnabled: cfg.serviceEnabled,
         allowControl: cfg.allowControl,
         rotateMinutes: cfg.rotateMinutes,
+        captureQuality: cfg.captureQuality,
         listenPort: cfg.listenPort,
         udpPort: cfg.udpPort,
       }, status: status() });
@@ -696,8 +732,22 @@ async function handle(id, method, params) {
         host: out.host,
         port: out.port,
         screen: out.session.screen,
+        quality: out.session.quality,
         ...out.urls,
       });
+      return;
+    }
+
+    case "remote.setQuality": {
+      const out = liveActiveOut();
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      const preset = String(params?.quality || "").toLowerCase();
+      const r = await requestQualityChange(out, preset);
+      if (r.ok) notifyStatus();
+      result(id, r);
       return;
     }
 

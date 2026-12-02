@@ -176,11 +176,16 @@ fn main() {
                 );
             }
             "capture.start" => {
-                let max_w = params
+                let max_w_raw = params
                     .get("maxW")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(1280)
-                    .clamp(320, 3840) as u32;
+                    .unwrap_or(1280);
+                // 0 表示原画：不缩放，直接使用显示器原生分辨率。
+                let max_w = if max_w_raw == 0 {
+                    0
+                } else {
+                    max_w_raw.clamp(320, 3840) as u32
+                };
                 let quality = params
                     .get("quality")
                     .and_then(|v| v.as_u64())
