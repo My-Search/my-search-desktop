@@ -79,7 +79,7 @@
 - 发现仅支持 IPv4；跨网段、AP 隔离、部分企业 Wi-Fi 会阻断组播/广播，此时只能手动 IP。
 - 不提供断点续传；中断后需重新发送。
 - 同时最多 3 个发送任务；一次最多 5000 个文件。
-- 两端协议版本必须一致（协议 `1`，本插件版本 `1.0.2`）；设备名与端口会随配置变化。
+- 两端协议版本必须一致（协议 `1`，本插件版本 `1.0.3`）；设备名与端口会随配置变化。
 - 接收端界面未打开时，`每次确认` 策略无法弹窗，会在约 115 秒后拒绝。
 
 ## 开发与测试
@@ -89,7 +89,7 @@
 node test/lan-transfer.test.mjs
 
 # 打包 .mspp（内部会先做清单校验）
-node test/pack-plugin.mjs plugins/com.zhuangjie.lan-transfer -o dist/com.zhuangjie.lan-transfer-1.0.2.mspp
+node test/pack-plugin.mjs plugins/com.zhuangjie.lan-transfer -o dist/com.zhuangjie.lan-transfer-1.0.3.mspp
 
 # 只校验清单
 node scripts/gen-plugin-schema.mjs --check

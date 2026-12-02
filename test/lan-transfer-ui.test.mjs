@@ -178,6 +178,8 @@ try {
 }
 const initial = await ev("Array.from(document.querySelectorAll('.lt-chip-name')).map(x => x.textContent)");
 if (JSON.stringify(initial) !== JSON.stringify(["a.txt"])) throw new Error("初始附件未进入待发送: " + JSON.stringify(initial));
+if (!(await ev("Boolean(document.querySelector('.lt-brand-svg'))"))) throw new Error("品牌图标未内联");
+if (await ev("Boolean(document.querySelector('.lt-brand-mark img'))")) throw new Error("品牌图标仍引用外部图片");
 
 await ev("window.__ltSetAttachments([{kind:'file',name:'a.txt',path:'C:/tmp/a.txt'},{kind:'folder',name:'folder',path:'C:/tmp/folder'}])");
 await waitFor("document.querySelectorAll('.lt-chip').length === 2");

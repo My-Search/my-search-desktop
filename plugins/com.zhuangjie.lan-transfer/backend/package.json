@@ -1,7 +1,7 @@
 {
   "name": "my-search-lan-transfer-backend",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "type": "module",
   "description": "局域网互传插件后台：UDP 发现 + HTTP 流式传输（零第三方依赖，仅 node: 内置模块）"
 }

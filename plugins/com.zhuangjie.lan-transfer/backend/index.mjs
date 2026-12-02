@@ -36,7 +36,7 @@ import {
 } from "./protocol.mjs";
 import { createTransferServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.2";
+const PLUGIN_VERSION = "1.0.3";
 const OS = platform();
 const MAX_HISTORY = 30;
 

@@ -55,15 +55,16 @@
   place-items: center;
   width: 38px;
   height: 38px;
-  border: 1px solid var(--lt-accent-line);
   border-radius: 11px;
-  background: var(--lt-accent-soft);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 35%, transparent);
+  background: transparent;
+  box-shadow: none;
 }
-.lt-brand-mark img {
+.lt-brand-svg {
   display: block;
-  width: 26px;
-  height: 26px;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  filter: drop-shadow(0 3px 7px color-mix(in srgb, var(--lt-accent) 26%, transparent));
 }
 .lt-head-main { min-width: 0; flex: 1; }
 .lt-title {
