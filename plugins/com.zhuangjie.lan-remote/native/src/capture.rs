@@ -424,7 +424,9 @@ pub fn capture_loop(
             }
         }
 
-        let target = Duration::from_millis(1000 / fps.max(1) as u64);
+        // 用秒数换算，不能用毫秒整除：144fps 的间隔是 6.94ms，
+        // `1000 / 144` 会被截成 6ms，实际反而跑成 166fps。
+        let target = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
         let elapsed = started.elapsed();
         if elapsed < target {
             std::thread::sleep(target - elapsed);

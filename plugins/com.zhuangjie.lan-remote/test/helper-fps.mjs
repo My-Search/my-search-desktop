@@ -6,7 +6,7 @@ const quality = Number(process.env.LR_QUALITY || 80);
 const fps = Number(process.env.LR_FPS || 30);
 const cursor = process.env.LR_CURSOR !== "0";
 const limit = Number(process.env.LR_FRAMES || 8);
-const exe = path.resolve("native/target/release/ms-remote-agent.exe");
+const exe = path.resolve(process.env.LR_HELPER || "native/target/release/ms-remote-agent.exe");
 const child = spawn(exe, [], { stdio: ["pipe", "pipe", "pipe"] });
 let buf = Buffer.alloc(0);
 const t0 = Date.now();
@@ -22,6 +22,7 @@ child.stdout.on("data", (chunk) => {
     buf = buf.subarray(4 + total);
     if (body[0] === 1) {
       const msg = JSON.parse(body.subarray(1).toString("utf8"));
+      if (msg.id === 2) console.log("capture.start", JSON.stringify(msg));
       if (msg.event) console.log("event:", msg.event, msg.message || "");
     } else if (body[0] === 2) {
       const seq = body.readUInt32LE(1);

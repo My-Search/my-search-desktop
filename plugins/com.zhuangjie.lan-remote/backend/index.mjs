@@ -34,10 +34,10 @@ import { Discovery, externalIPv4Interfaces } from "./discovery.mjs";
 import { Helper } from "./helper.mjs";
 import { KeyboardHook } from "./keyboard-hook.mjs";
 import { SessionHub } from "./hub.mjs";
-import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS } from "./quality.mjs";
+import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS, CAPTURE_FPS_OPTIONS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.15";
+const PLUGIN_VERSION = "1.0.16";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -620,8 +620,10 @@ function applySettings(params) {
     next.captureQuality = q;
   }
   if ("captureFps" in p) {
-    const fps = normalizeCaptureFps(p.captureFps);
-    if (![30, 45, 60].includes(fps)) throw new Error("帧率只支持 30/45/60");
+    const fps = Number(p.captureFps);
+    if (!Number.isInteger(fps) || !CAPTURE_FPS_OPTIONS.includes(fps)) {
+      throw new Error(`帧率只支持 ${CAPTURE_FPS_OPTIONS.join("/")}`);
+    }
     next.captureFps = fps;
   }
   if ("rotateMinutes" in p) {

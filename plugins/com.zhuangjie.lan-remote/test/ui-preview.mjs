@@ -181,6 +181,8 @@ await writeFile(path.join(root, "test", `_shot-lan-remote-home${suffix}.png`), B
 console.log("screenshot saved");
 console.log("errors", errors);
 console.log("history rows", await ev("document.querySelectorAll('#history-list .lr-hist-row').length"));
+console.log("fps options", await ev("[...document.querySelectorAll('#connect-fps button')].map(b=>b.dataset.fps).join('/')"));
+if (!(await ev("document.querySelectorAll('#connect-fps button').length === 6"))) throw new Error("连接前高帧率档位缺失");
 console.log("header", await ev("document.getElementById('page-title').textContent"));
 await ev("document.querySelector('.lr-nav-item[data-page=devices]').click()");
 await new Promise((r) => setTimeout(r, 300));

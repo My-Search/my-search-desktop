@@ -140,6 +140,8 @@ console.log("overlay hidden", await ev("document.getElementById('s-overlay').hid
 console.log("cursor hidden", await ev("document.getElementById('s-cursor').hidden"));
 console.log("cursor pos", await ev("document.getElementById('s-cursor').style.left + ' ' + document.getElementById('s-cursor').style.top"));
 console.log("resolution", await ev("document.getElementById('s-resolution').textContent"));
+console.log("fps options", await ev("[...document.getElementById('s-fps').options].map(o=>o.value).join('/')"));
+if (!(await ev("[...document.getElementById('s-fps').options].some(o=>o.value==='144')"))) throw new Error("会话页缺少 144fps 档位");
 console.log("display select visible", await ev("!document.getElementById('s-display-wrap').hidden"));
 console.log("display options", await ev("[...document.getElementById('s-display').options].map(o=>o.textContent).join(' | ')"));
 await ev("document.getElementById('s-display').value='display-2'; document.getElementById('s-display').dispatchEvent(new Event('change'))");

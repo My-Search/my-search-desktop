@@ -96,6 +96,12 @@ if (!fps30.result || !fps30.result.ok || Number(fps30.result.quality.fps) !== 30
 const fps60 = await B.call("remote.setQuality", { quality: "hd", fps: 60 });
 console.log("fps60", fps60.result || fps60);
 if (!fps60.result || !fps60.result.ok || Number(fps60.result.quality.fps) !== 60) throw new Error("60fps 切换失败");
+const fps120 = await B.call("remote.setQuality", { quality: "hd", fps: 120 });
+console.log("fps120", fps120.result || fps120);
+if (!fps120.result || !fps120.result.ok || Number(fps120.result.quality.fps) !== 120) throw new Error("120fps 切换失败");
+const fpsBack = await B.call("remote.setQuality", { quality: "hd", fps: 60 });
+console.log("fps back", fpsBack.result || fpsBack);
+if (!fpsBack.result || !fpsBack.result.ok || Number(fpsBack.result.quality.fps) !== 60) throw new Error("切回 60fps 失败");
 
 const kbStart = await B.call("remote.keyboardCaptureStart", {});
 console.log("keyboardCaptureStart", kbStart.result || kbStart);

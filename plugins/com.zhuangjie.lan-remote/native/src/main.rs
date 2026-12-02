@@ -204,7 +204,7 @@ fn main() {
                     .get("fps")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(60)
-                    .clamp(2, 60) as u32;
+                    .clamp(2, 240) as u32;
                 let cursor = params
                     .get("cursor")
                     .and_then(|v| v.as_bool())

@@ -2,11 +2,12 @@
  * 远控画质档位与帧率。
  *
  * 画质档位只决定分辨率和 JPEG 质量；帧率独立选择，默认 60fps。
- * 实际帧率仍受被控端编码能力、画面变化量和网络带宽限制。
+ * 高帧率档位是“目标帧率”：实际帧率仍受被控端显示器刷新率、编码能力、
+ * 画面变化量和网络带宽限制。
  */
 export const DEFAULT_CAPTURE_QUALITY = "hd";
 export const DEFAULT_CAPTURE_FPS = 60;
-export const CAPTURE_FPS_OPTIONS = Object.freeze([30, 45, 60]);
+export const CAPTURE_FPS_OPTIONS = Object.freeze([30, 45, 60, 90, 120, 144]);
 
 export const CAPTURE_PRESETS = Object.freeze({
   fluid: Object.freeze({ label: "流畅", maxW: 1280, quality: 70, hint: "1280 宽 · 最低带宽" }),
