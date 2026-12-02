@@ -21,7 +21,7 @@ const status = {
     code: "583886253",
     codeFormatted: "583 886 253",
     tempPassword: "UMX4KMB8",
-    tempPasswordFormatted: "UMX4-KMB8",
+    tempPasswordFormatted: "UMX4KMB8",
     tempEpoch: 3,
     tempExpiresAt: Date.now() + 29 * 60 * 1000,
     rotateMinutes: 30,

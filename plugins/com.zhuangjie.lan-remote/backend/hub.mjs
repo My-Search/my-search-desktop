@@ -65,20 +65,32 @@ export class SessionHub {
     this.width = frame.width;
     this.height = frame.height;
     this.lastFrameAt = Date.now();
-    const head = Buffer.from(
-      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${this.frame.length}\r\n\r\n`,
+    for (const res of this.clients) this.pushLatest(res);
+  }
+
+  /**
+   * 每个 MJPEG 客户端最多只排一帧：上一帧写完后才画下一帧，期间只保留最新帧。
+   * 旧实现直接 res.write 三连，浏览器解码慢时 Node 缓冲会堆到 2MB，
+   * 画面看起来“卡住”，但输入通道仍然正常。
+   */
+  pushLatest(res) {
+    if (!this.frame || res._lrWriting || res.writableEnded) return;
+    var seq = this.frameSeq;
+    if (res._lrSentSeq === seq) return;
+    var jpeg = this.frame;
+    var head = Buffer.from(
+      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`,
       "utf8"
     );
-    for (const res of this.clients) {
-      if (res.writableLength > 2 * 1024 * 1024) continue;
-      try {
-        res.write(head);
-        res.write(this.frame);
-        res.write("\r\n");
-      } catch {
-        /* 客户端断开由 close 事件清理 */
-      }
-    }
+    res._lrWriting = true;
+    res.write(head);
+    res.write(jpeg);
+    res.write("\r\n", () => {
+      res._lrWriting = false;
+      res._lrSentSeq = seq;
+      // 写入期间可能又来了新帧，只补最新那一张。
+      if (!res.writableEnded && this.frameSeq !== seq) this.pushLatest(res);
+    });
   }
 
   snapshotFrame() {
@@ -120,16 +132,7 @@ export class SessionHub {
         Connection: "keep-alive",
       });
       this.clients.add(res);
-      if (this.frame) {
-        res.write(
-          Buffer.from(
-            `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${this.frame.length}\r\n\r\n`,
-            "utf8"
-          )
-        );
-        res.write(this.frame);
-        res.write("\r\n");
-      }
+      if (this.frame) this.pushLatest(res);
       req.on("close", () => this.clients.delete(res));
       return;
     }

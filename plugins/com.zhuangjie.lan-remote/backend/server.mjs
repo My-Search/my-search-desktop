@@ -342,7 +342,8 @@ class IncomingSession {
 
   sendFrame(frame) {
     if (this.closed) return;
-    if (this.socket.writableLength > 3 * 1024 * 1024) return;
+    // 查看器网络/解码慢时不要把旧帧堆在 socket 里；最多保留约 1 帧，等缓冲排空后下一帧自动接上。
+    if (this.socket.writableLength > 256 * 1024) return;
     const payload = Buffer.alloc(33 + frame.jpeg.length);
     payload.writeUInt32LE(frame.seq, 0);
     payload.writeBigUInt64LE(BigInt(frame.ts), 4);

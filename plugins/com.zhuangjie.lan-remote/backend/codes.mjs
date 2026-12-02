@@ -52,7 +52,7 @@ export function formatControlCode(value) {
   return `${code.slice(0, 3)} ${code.slice(3, 6)} ${code.slice(6)}`;
 }
 
-/** 临时密码：8 位字符集，展示时 4-4 分组 */
+/** 临时密码：8 位字符集；展示为连续字符，不插入分隔符。 */
 export function generateTempPassword() {
   let out = "";
   for (let i = 0; i < 8; i++) {
@@ -66,8 +66,8 @@ export function normalizeTempPassword(value) {
 }
 
 export function formatTempPassword(value) {
-  const p = normalizeTempPassword(value);
-  return p.length === 8 ? `${p.slice(0, 4)}-${p.slice(4)}` : p;
+  // 兼容用户从旧版复制的 4-4 分组，但展示统一为连续 8 位。
+  return normalizeTempPassword(value);
 }
 
 export function isTempPassword(value) {

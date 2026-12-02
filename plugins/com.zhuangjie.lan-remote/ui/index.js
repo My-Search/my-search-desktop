@@ -630,7 +630,7 @@
       var input = $("modal-input");
       input.type = "password";
       input.value = opts.value || "";
-      input.placeholder = opts.mode === "fixed" ? "输入固定密码" : "例如 AB2C-D3EF";
+      input.placeholder = opts.mode === "fixed" ? "输入固定密码" : "例如 AB2CD3EF";
       $("modal-error").hidden = true;
       $("modal-error").textContent = "";
       $("modal").hidden = false;

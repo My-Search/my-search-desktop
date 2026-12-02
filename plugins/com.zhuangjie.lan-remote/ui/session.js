@@ -32,6 +32,11 @@
     fallbackSeq: -1,
     fallbackTimer: null,
     fallbackStartedAt: 0,
+    streamAbort: null,
+    streamToken: 0,
+    painting: false,
+    pendingFrame: null,
+    objectUrl: "",
     pressed: Object.create(null),
     offs: [],
     toastTimer: null,
@@ -90,14 +95,143 @@
     $("s-session-id").textContent = "SESSION " + (info.sessionId || "");
   }
 
+  function releaseObjectUrl() {
+    if (state.objectUrl) {
+      try { URL.revokeObjectURL(state.objectUrl); } catch (e) { /* ignore */ }
+      state.objectUrl = "";
+    }
+  }
+
+  /**
+   * 不再让 <img> 直接吃 multipart/x-mixed-replace：WebView 在链路抖动或解码跟不上时
+   * 会把 MJPEG 帧积在内部队列里，表现为画面卡住但键鼠仍能操作。
+   * 这里自己读 fetch 流，只保留“最新一帧”，上一帧解码完再画下一帧，队列永远最多 1 帧。
+   */
+  function paintFrame(bytes, token) {
+    if (state.ended || token !== state.streamToken) return;
+    if (state.painting) {
+      state.pendingFrame = bytes; // 覆盖旧帧，只保留最新
+      return;
+    }
+    state.painting = true;
+    var blob;
+    try {
+      blob = new Blob([bytes], { type: "image/jpeg" });
+    } catch (e) {
+      state.painting = false;
+      onStreamError();
+      return;
+    }
+    var url = URL.createObjectURL(blob);
+    var finished = false;
+    var img = $("s-stream");
+    var done = function (ok) {
+      if (finished) return;
+      finished = true;
+      try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+      if (state.objectUrl === url) state.objectUrl = "";
+      state.painting = false;
+      if (token !== state.streamToken) return;
+      if (!ok) {
+        onStreamError();
+        return;
+      }
+      if (state.pendingFrame) {
+        var next = state.pendingFrame;
+        state.pendingFrame = null;
+        paintFrame(next, token);
+      }
+    };
+    img.addEventListener("load", function () { done(true); }, { once: true });
+    img.addEventListener("error", function () { done(false); }, { once: true });
+    if (state.objectUrl) releaseObjectUrl();
+    state.objectUrl = url;
+    img.src = url;
+  }
+
+  function findHeaderEnd(buf) {
+    for (var i = 0; i + 3 < buf.length; i++) {
+      if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  async function readMultipart(resp, token) {
+    var reader = resp.body.getReader();
+    var decoder = new TextDecoder("utf-8");
+    var buf = new Uint8Array(0);
+    while (true) {
+      var part = await reader.read();
+      if (part.done) throw new Error("画面流已结束");
+      var chunk = part.value;
+      if (!chunk || !chunk.length) continue;
+      var merged = new Uint8Array(buf.length + chunk.length);
+      merged.set(buf, 0);
+      merged.set(chunk, buf.length);
+      buf = merged;
+
+      while (true) {
+        var headerEnd = findHeaderEnd(buf);
+        if (headerEnd < 0) break;
+        var head = decoder.decode(buf.subarray(0, headerEnd));
+        var m = /Content-Length:\s*(\d+)/i.exec(head);
+        if (!m) {
+          // 丢过边界时跳过这段头，继续找下一帧。
+          buf = buf.slice(headerEnd + 4);
+          continue;
+        }
+        var len = Number(m[1]);
+        if (!Number.isFinite(len) || len <= 0 || len > 8 * 1024 * 1024) {
+          buf = buf.slice(headerEnd + 4);
+          continue;
+        }
+        if (buf.length < headerEnd + 4 + len) break;
+        var jpeg = buf.slice(headerEnd + 4, headerEnd + 4 + len);
+        buf = buf.slice(headerEnd + 4 + len);
+        paintFrame(jpeg, token);
+      }
+      if (buf.length > 4 * 1024 * 1024) buf = new Uint8Array(0); // 防御畸形流
+    }
+  }
+
+  function abortStream() {
+    state.streamToken += 1;
+    state.painting = false;
+    state.pendingFrame = null;
+    if (state.streamAbort) {
+      try { state.streamAbort.abort(); } catch (e) { /* ignore */ }
+      state.streamAbort = null;
+    }
+  }
+
+  function stopStream() {
+    abortStream();
+    state.streamStarted = false;
+  }
+
   function loadStream(resetErrors) {
     if (!state.streamUrl) return;
-    state.streamStarted = true;
     stopFallback();
+    stopStream();
+    state.streamStarted = true;
     state.loading = true;
     if (resetErrors !== false) state.errorCount = 0;
     setOverlay("正在接收远程画面", "加密通道已建立，正在等待对方发送第一帧…", false, true);
-    $("s-stream").src = state.streamUrl + (state.streamUrl.includes("?") ? "&" : "?") + "_=" + Date.now();
+    var token = state.streamToken;
+    var controller = new AbortController();
+    state.streamAbort = controller;
+    var url = state.streamUrl + (state.streamUrl.includes("?") ? "&" : "?") + "_=" + Date.now();
+    fetch(url, { cache: "no-store", signal: controller.signal })
+      .then(function (resp) {
+        if (!resp.ok || !resp.body) throw new Error("画面流 HTTP " + resp.status);
+        return readMultipart(resp, token);
+      })
+      .catch(function (e) {
+        if (state.ended || token !== state.streamToken || (e && e.name === "AbortError")) return;
+        onStreamError();
+      });
     clearTimeout(state.loadTimer);
     state.loadTimer = setTimeout(function () {
       if (!state.loading || state.ended) return;
@@ -115,6 +249,7 @@
 
   function startFallback(reason) {
     if (state.fallback || state.ended) return;
+    abortStream();
     state.fallback = true;
     state.fallbackStartedAt = Date.now();
     state.fallbackSeq = -1;
@@ -480,6 +615,8 @@
     window.addEventListener("pagehide", function () {
       clearTimeout(state.pollTimer);
       clearTimeout(state.loadTimer);
+      abortStream();
+      releaseObjectUrl();
       stopFallback();
       releaseAllKeys();
       state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
