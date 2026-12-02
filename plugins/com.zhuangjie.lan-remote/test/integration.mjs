@@ -128,6 +128,29 @@ if (!conn.result?.ok) {
   console.log("input", inRes);
   const disc = await B.call("remote.disconnect", { sessionId: s.sessionId });
   console.log("disconnect", JSON.stringify(disc.result));
+  await new Promise((r) => setTimeout(r, 300));
+  const stAfter = await B.call("status");
+  console.log("B active after disconnect", JSON.stringify(stAfter.result.active));
+  if (stAfter.result.active) console.log("FAIL stale active after disconnect");
+
+  // 模拟会话窗口被关闭、页面卸载 RPC 没送达：画面流断开后应自动清掉 active。
+  const conn2 = await B.call("remote.connect", {
+    host: "127.0.0.1",
+    port: portA,
+    code: ctl.code,
+    authMode: "temp",
+    password: ctl.tempPasswordFormatted,
+  });
+  if (conn2.result?.ok) {
+    await fetchFirstChunk(conn2.result.session.streamUrl);
+    console.log("viewer stream closed, waiting for no-viewer teardown");
+    await new Promise((r) => setTimeout(r, 5200));
+    const stStale = await B.call("status");
+    console.log("B active after viewer close", JSON.stringify(stStale.result.active));
+    if (stStale.result.active) console.log("FAIL stale active after viewer close");
+  } else {
+    console.log("FAIL reconnect for viewer-close test", JSON.stringify(conn2.result));
+  }
 }
 await new Promise((r) => setTimeout(r, 800));
 console.log("A notifications", A.notifications.filter(x => x.method !== "log").map(x => x.method + ":" + JSON.stringify(x.params).slice(0, 160)).slice(-8));

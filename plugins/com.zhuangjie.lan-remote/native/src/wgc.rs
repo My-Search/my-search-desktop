@@ -584,18 +584,14 @@ impl Capturer for WgcCapture {
 }
 
 fn bgra_to_rgb(src: &[u8], w: usize, h: usize) -> Vec<u8> {
-    use rayon::prelude::*;
+    // 单线程顺序转换。4.3MB 的 1600×900 帧在内存带宽内约 1ms，
+    // 旧实现的 rayon 每帧唤醒整池线程反而会占用多个核心，低端机直接打满 CPU。
     let mut rgb = vec![0u8; w * h * 3];
-    rgb.par_chunks_mut(w * 3)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let src_row = &src[y * w * 4..(y + 1) * w * 4];
-            for (s, d) in src_row.chunks_exact(4).zip(row.chunks_exact_mut(3)) {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-            }
-        });
+    for (s, d) in src.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+        d[0] = s[2];
+        d[1] = s[1];
+        d[2] = s[0];
+    }
     rgb
 }
 

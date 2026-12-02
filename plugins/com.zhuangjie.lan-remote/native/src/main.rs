@@ -184,7 +184,7 @@ fn main() {
                 let fps = params
                     .get("fps")
                     .and_then(|v| v.as_u64())
-                    .unwrap_or(60)
+                    .unwrap_or(45)
                     .clamp(2, 60) as u32;
                 if let Ok(mut s) = settings.lock() {
                     s.max_w = max_w;

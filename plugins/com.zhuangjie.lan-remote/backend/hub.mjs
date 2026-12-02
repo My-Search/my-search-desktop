@@ -30,14 +30,19 @@ function jpegMatchesSize(jpeg, width, height) {
 }
 
 export class SessionHub {
-  constructor({ onInput, onDisconnect, getState }) {
+  constructor({ onInput, onDisconnect, onNoViewers, getState }) {
     this.onInput = onInput;
     this.onDisconnect = onDisconnect;
+    this.onNoViewers = onNoViewers;
     this.getState = getState;
     this.token = randomBytes(24).toString("hex");
     this.server = null;
     this.port = 0;
     this.clients = new Set();
+    // 只有真正有查看器连过画面流，才用“查看器全部关闭”来结束会话；
+    // 避免会话刚建立、窗口还没连上时被误判。
+    this.viewerSeen = false;
+    this.emptyTimer = null;
     this.frame = null;
     this.frameSeq = 0;
     this.keyFrame = null;
@@ -69,6 +74,9 @@ export class SessionHub {
   }
 
   async stop() {
+    clearTimeout(this.emptyTimer);
+    this.emptyTimer = null;
+    this.viewerSeen = false;
     for (const res of this.clients) {
       try {
         res.end();
@@ -80,6 +88,26 @@ export class SessionHub {
     const server = this.server;
     this.server = null;
     if (server) await new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  /**
+   * 查看器窗口关闭时，页面卸载事件可能来不及发 RPC；画面流断开是更可靠的信号。
+   * 留 4 秒宽限，防止刷新页面或短暂重连被误判为断开。
+   */
+  scheduleNoViewerCheck() {
+    clearTimeout(this.emptyTimer);
+    this.emptyTimer = null;
+    if (!this.viewerSeen || this.clients.size > 0) return;
+    this.emptyTimer = setTimeout(() => {
+      this.emptyTimer = null;
+      if (this.viewerSeen && this.clients.size === 0) {
+        try {
+          if (this.onNoViewers) this.onNoViewers();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 4000);
   }
 
   setFrame(frame) {
@@ -173,9 +201,15 @@ export class SessionHub {
         Connection: "keep-alive",
       });
       this.clients.add(res);
+      this.viewerSeen = true;
+      clearTimeout(this.emptyTimer);
+      this.emptyTimer = null;
       if (this.keyFrame) this.pushLatest(res, true);
       else if (this.frame) this.pushLatest(res);
-      req.on("close", () => this.clients.delete(res));
+      req.on("close", () => {
+        this.clients.delete(res);
+        this.scheduleNoViewerCheck();
+      });
       return;
     }
 

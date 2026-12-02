@@ -269,12 +269,14 @@
   function historyRow(h, isDevicePage) {
     var online = Boolean(h.online);
     var activeInfo = active();
-    var isActive = activeInfo && activeInfo.peerId && activeInfo.peerId === h.id;
+    var isActive = activeInfo && activeInfo.direction === "out" && activeInfo.peerId && activeInfo.peerId === h.id;
     var name = h.name || h.host || "未知设备";
     var initial = String(name).slice(0, 1).toUpperCase();
     var modeText = h.authMode === "fixed" ? "固定密码" : "临时密码";
-    var btnText = isActive ? "控制中" : online ? "立即连接" : "尝试连接";
-    var disabled = isActive ? " disabled" : "";
+    // 控制中时按钮直接变成“断开”，不要只给一个禁用的“控制中”按钮。
+    var btnText = isActive ? "断开" : online ? "立即连接" : "尝试连接";
+    var btnAction = isActive ? "disconnect-active" : "history-connect";
+    var btnClass = isActive ? "lr-ghost danger" : "lr-ghost";
     return '<div class="lr-hist-row" data-history-id="' + esc(h.id) + '">' +
       '<div class="lr-hist-avatar">' + esc(initial) + '</div>' +
       '<div class="lr-hist-main"><strong>' + esc(name) + '</strong><span>' +
@@ -283,7 +285,8 @@
       '<span class="lr-hist-state ' + (isActive ? "online" : "") + '"><i class="lr-dot ' + (online || isActive ? "ok" : "idle") + '"></i>' +
       (isActive ? "控制中" : online ? "在线" : "离线") + '</span>' +
       '<span class="lr-hist-tag">' + modeText + '</span>' +
-      '<button type="button" class="lr-ghost" data-action="history-connect"' + disabled + '>' + btnText + '</button>' +
+      '<button type="button" class="' + btnClass + '" data-action="' + btnAction + '"' +
+      (isActive ? ' title="断开当前远控会话"' : '') + '>' + btnText + '</button>' +
       '<button type="button" class="lr-icon-btn small" data-action="history-remove" title="删除这条历史"><svg><use href="#i-trash"></use></svg></button>' +
       '</div>';
   }
@@ -306,12 +309,17 @@
         '<strong>附近还没有发现设备</strong><span>确认双方在同一局域网、对方已开启远控服务；也可以直接输入 IP 连接。</span></div>';
       return;
     }
+    var activeInfo = active();
     grid.innerHTML = peers.map(function (p) {
+      var isActive = activeInfo && activeInfo.direction === "out" && activeInfo.peerId && activeInfo.peerId === p.id;
       return '<div class="lr-peer-card" data-peer-id="' + esc(p.id) + '">' +
         '<div class="lr-peer-icon"><svg><use href="#i-monitor"></use></svg></div>' +
         '<div class="lr-peer-main"><strong>' + esc(p.name || "局域网设备") + '</strong><span>' +
         esc(p.host || "") + ":" + esc(p.port || 45931) + '</span></div>' +
-        '<button type="button" class="lr-ghost" data-action="peer-connect">连接</button>' +
+        (isActive ? '<span class="lr-hist-state online"><i class="lr-dot ok"></i>控制中</span>' : '') +
+        '<button type="button" class="lr-ghost' + (isActive ? " danger" : "") + '" data-action="' +
+        (isActive ? "disconnect-active" : "peer-connect") + '"' +
+        (isActive ? ' title="断开当前远控会话"' : '') + '>' + (isActive ? "断开" : "连接") + '</button>' +
         '</div>';
     }).join("");
   }

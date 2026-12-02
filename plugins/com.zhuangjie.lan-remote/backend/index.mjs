@@ -35,7 +35,7 @@ import { Helper } from "./helper.mjs";
 import { SessionHub } from "./hub.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.6";
+const PLUGIN_VERSION = "1.0.7";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -81,6 +81,40 @@ let rotateTimer = null;
 
 const helperLog = (level, message) => log(level, `helper: ${message}`);
 
+function sessionLive(session) {
+  return Boolean(session && !session.closed);
+}
+
+function liveActiveOut() {
+  return sessionLive(activeOut) ? activeOut : null;
+}
+
+/**
+ * 清理已经不存在的主动会话。activeOut 必须和“会话对象仍存活”绑定，
+ * 不能因为历史记录、上次连接或 close 事件漏掉就一直显示“控制中”。
+ */
+function clearActiveOut(reason, onlySession = null) {
+  const cur = activeOut;
+  if (!cur) return false;
+  if (onlySession && cur.session !== onlySession) return false;
+  activeOut = null;
+  void cur.hub?.stop();
+  notify("session-end", {
+    direction: "out",
+    sessionId: cur.session.sessionId,
+    peerName: cur.peerName,
+    reason,
+  });
+  notifyStatus();
+  return true;
+}
+
+function reapStaleActiveOut() {
+  if (activeOut && !sessionLive(activeOut.session)) {
+    clearActiveOut("远控会话已结束");
+  }
+}
+
 function addAudit(entry) {
   audit.unshift({ at: Date.now(), ...entry });
   audit = audit.slice(0, 100);
@@ -104,7 +138,7 @@ function publicHistory() {
       name: h.name,
       host: live?.host || h.host,
       port: live?.port || h.port,
-      online: Boolean(live) || Boolean(activeOut && activeOut.peerId === h.id),
+      online: Boolean(live) || Boolean(activeOut && sessionLive(activeOut.session) && activeOut.peerId === h.id),
       identityPub: Boolean(h.identityPub),
       authMode: h.authMode,
       passwordEpoch: h.passwordEpoch,
@@ -119,7 +153,8 @@ function publicHistory() {
 }
 
 function activeSnapshot() {
-  if (activeOut) {
+  reapStaleActiveOut();
+  if (sessionLive(activeOut)) {
     return {
       direction: "out",
       sessionId: activeOut.session.sessionId,
@@ -129,7 +164,7 @@ function activeSnapshot() {
       startedAt: activeOut.startedAt,
     };
   }
-  if (server?.active) {
+  if (server?.active && !server.active.closed) {
     return {
       direction: "in",
       sessionId: server.active.sessionId,
@@ -399,8 +434,9 @@ async function doConnect(params) {
       return false;
     },
     onDisconnect: () => session.close("用户从会话窗口断开"),
+    onNoViewers: () => session.close("会话窗口已关闭"),
     getState: () => ({
-      ok: Boolean(activeOut && activeOut.session === session && !session.closed),
+      ok: Boolean(activeOut && activeOut.session === session && sessionLive(session)),
       sessionId: session.sessionId,
       peerName: session.peer?.name || target.peerName,
       width: session.screen.width,
@@ -408,17 +444,8 @@ async function doConnect(params) {
     }),
   });
   const urls = await hub.start();
-  session.attach({
-    onFrame: (frame) => hub.setFrame(frame),
-    onClose: (reason) => {
-      if (activeOut && activeOut.session === session) {
-        activeOut = null;
-        void hub.stop();
-        notify("session-end", { direction: "out", sessionId: session.sessionId, peerName: session.peer?.name, reason });
-        notifyStatus();
-      }
-    },
-  });
+  // 先登记 activeOut，再启动读循环：否则 socket 在 attach 前后立刻关闭时，
+  // onClose 会因为 activeOut 还没赋值而漏掉，留下一个永远“控制中”的幽灵会话。
   activeOut = {
     session,
     hub,
@@ -430,6 +457,16 @@ async function doConnect(params) {
     startedAt: Date.now(),
     authKey: authKey,
   };
+  session.attach({
+    onFrame: (frame) => hub.setFrame(frame),
+    onClose: (reason) => {
+      clearActiveOut(reason, session);
+    },
+  });
+  if (!sessionLive(session)) {
+    clearActiveOut("远控会话建立后立即结束", session);
+    return { ok: false, code: "E_SESSION_CLOSED", message: "远控会话已结束，请重新连接" };
+  }
 
   // 保存历史（所有模式的派生凭据都用 DPAPI 保护；临时密码轮换后旧凭据自动失效）
   let authKeyBlob = "";
@@ -640,29 +677,31 @@ async function handle(id, method, params) {
 
     case "remote.sessionInfo": {
       const idParam = String(params?.sessionId ?? "");
-      if (!activeOut || (idParam && activeOut.session.sessionId !== idParam)) {
+      const out = liveActiveOut();
+      if (!out || (idParam && out.session.sessionId !== idParam)) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
       }
       result(id, {
         ok: true,
-        sessionId: activeOut.session.sessionId,
-        peerName: activeOut.peerName,
-        peerId: activeOut.peerId,
-        host: activeOut.host,
-        port: activeOut.port,
-        screen: activeOut.session.screen,
-        ...activeOut.urls,
+        sessionId: out.session.sessionId,
+        peerName: out.peerName,
+        peerId: out.peerId,
+        host: out.host,
+        port: out.port,
+        screen: out.session.screen,
+        ...out.urls,
       });
       return;
     }
 
     case "remote.frame": {
-      if (!activeOut) {
+      const out = liveActiveOut();
+      if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
       }
-      const frame = activeOut.hub.snapshotFrame();
+      const frame = out.hub.snapshotFrame();
       if (!frame) {
         result(id, { ok: false, code: "E_NO_FRAME", message: "还没有收到对方的画面帧" });
         return;
@@ -685,7 +724,8 @@ async function handle(id, method, params) {
     }
 
     case "remote.input": {
-      if (!activeOut) {
+      const out = liveActiveOut();
+      if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
       }
@@ -694,20 +734,27 @@ async function handle(id, method, params) {
         result(id, { ok: false, code: "E_BAD_INPUT", message: "输入参数格式不正确" });
         return;
       }
-      activeOut.session.sendInput(data);
+      out.session.sendInput(data);
       result(id, { ok: true });
       return;
     }
 
     case "remote.disconnect": {
       const idParam = String(params?.sessionId ?? "");
-      if (activeOut && (!idParam || activeOut.session.sessionId === idParam)) {
-        activeOut.session.close("用户主动断开");
+      const out = liveActiveOut();
+      if (out && (!idParam || out.session.sessionId === idParam)) {
+        out.session.close("用户主动断开");
         result(id, { ok: true });
         return;
       }
-      if (server?.active && (!idParam || server.active.sessionId === idParam)) {
+      if (server?.active && !server.active.closed && (!idParam || server.active.sessionId === idParam)) {
         server.active.close("被控端主动断开");
+        result(id, { ok: true });
+        return;
+      }
+      // 会话对象已结束但状态残留时，点击“断开”也应该把它清掉。
+      if (activeOut && (!idParam || activeOut.session.sessionId === idParam)) {
+        clearActiveOut("远控会话已结束");
         result(id, { ok: true });
         return;
       }

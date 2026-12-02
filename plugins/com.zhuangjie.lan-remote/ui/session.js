@@ -664,6 +664,10 @@
       if (!state.ended && state.inputUrl) {
         try {
           var url = state.inputUrl.replace("/input", "/disconnect");
+          // keepalive fetch 在窗口销毁瞬间可能被丢弃；sendBeacon 是页面卸载场景的兜底。
+          if (navigator.sendBeacon) {
+            try { navigator.sendBeacon(url, new Blob([], { type: "text/plain" })); } catch (e) { /* ignore */ }
+          }
           fetch(url, { method: "POST", keepalive: true }).catch(function () { /* ignore */ });
         } catch (e) { /* ignore */ }
       }

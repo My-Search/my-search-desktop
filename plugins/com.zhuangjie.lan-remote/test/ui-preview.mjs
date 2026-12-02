@@ -13,6 +13,17 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pluginDir = root;
 const detail = await readFile(path.join(pluginDir, "ui", "detail.html"), "utf8");
 
+const active = process.env.LR_PREVIEW_ACTIVE
+  ? {
+      direction: "out",
+      sessionId: "preview-session",
+      peerName: "工作室台式机",
+      peerId: "d1",
+      host: "192.168.1.8",
+      startedAt: Date.now() - 4 * 60 * 1000,
+    }
+  : null;
+
 const status = {
   ok: true,
   version: "1.0.0",
@@ -39,11 +50,11 @@ const status = {
     { id: "d4", name: "测试机-虚机", host: "192.168.1.77", port: 45931, online: false, authMode: "temp", lastCode: "663 128 945", lastConnectedAt: Date.now() - 9 * 86400000, connectCount: 1 },
   ],
   peers: [
-    { id: "p1", name: "工作室台式机", host: "192.168.1.8", port: 45931, os: "win32", online: true, lastSeen: Date.now() },
+    { id: "d1", name: "工作室台式机", host: "192.168.1.8", port: 45931, os: "win32", online: true, lastSeen: Date.now() },
     { id: "p2", name: "MacBook-Pro", host: "192.168.1.32", port: 45931, os: "darwin", online: true, lastSeen: Date.now() },
     { id: "p3", name: "NAS-01", host: "192.168.1.10", port: 45931, os: "linux", online: true, lastSeen: Date.now() },
   ],
-  active: null,
+  active,
   audit: [
     { at: Date.now() - 8 * 60 * 1000, type: "out", result: "ok", host: "192.168.1.8", peerName: "工作室台式机" },
     { at: Date.now() - 42 * 60 * 1000, type: "in", result: "ok", host: "192.168.1.32", peerName: "MacBook-Pro" },

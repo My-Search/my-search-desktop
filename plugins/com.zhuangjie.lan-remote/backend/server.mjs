@@ -264,7 +264,7 @@ export class ControlServer {
       this.audit({ type: "in", result: "ok", host: ip, peerName: peer.name });
       this.log("info", `${peer.name} (${ip}) 已连接并认证`);
       try {
-        await this.helper.captureStart({ maxW: 1600, quality: 80, fps: 60 });
+        await this.helper.captureStart({ maxW: 1600, quality: 80, fps: 45 });
       } catch (e) {
         const message = `抓屏启动失败：${e?.message || e}`;
         this.log("error", message);

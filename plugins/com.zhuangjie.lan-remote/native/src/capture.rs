@@ -33,7 +33,7 @@ impl Default for CaptureSettings {
         Self {
             max_w: 1600,
             quality: 80,
-            fps: 60,
+            fps: 45,
         }
     }
 }
@@ -180,7 +180,6 @@ pub fn capture_loop(
     let mut last_cursor_visible = false;
     // 定时补一张整帧，供 MJPEG 回环被拦截时的兼容通道重建完整画面。
     let mut last_full = Instant::now();
-    let mut since_key: u32 = 999;
 
     // JPEG 编码独立线程：抓屏线程只负责取帧/缩放，编码与下一次取帧重叠。
     // 队列长度 1，编码跟不上时丢弃新帧而不是无限积压，保证低延迟。
@@ -325,9 +324,6 @@ pub fn capture_loop(
                             prev_h = h;
                             if x == 0 && y == 0 && cw == w && ch == h {
                                 last_full = Instant::now();
-                                since_key = 0;
-                            } else {
-                                since_key = since_key.saturating_add(1);
                             }
                         }
                         Err(mpsc::TrySendError::Full(_)) => {
@@ -341,7 +337,6 @@ pub fn capture_loop(
                     prev = Some(current);
                     prev_w = w;
                     prev_h = h;
-                    since_key = since_key.saturating_add(1);
                 }
 
             }
@@ -376,7 +371,6 @@ pub fn capture_loop(
                         };
                         if job_tx.try_send(job).is_ok() {
                             last_full = Instant::now();
-                            since_key = 0;
                         }
                     }
                 }
@@ -644,62 +638,50 @@ impl Capturer for CaptureCtx {
     }
 }
 
-/// 返回变化像素的包围盒。逐行并行扫描，1600×900 约 1~2ms。
+/// 返回变化像素的包围盒。按 16×16 块顺序扫描，块内发现变化立即跳出。
+/// 旧实现每帧用 rayon 把所有行拆到线程池，1600×900@60fps 时线程唤醒和同步
+/// 本身就会吃掉好几个核心；这里改成单线程 + 块级早退，内存带宽足够，CPU 更低。
 fn changed_rect(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Option<(u32, u32, u32, u32)> {
-    let rows: Vec<Option<(usize, usize)>> = (0..h)
-        .into_par_iter()
-        .map(|y| {
-            let base = y * w * 3;
-            let mut min_x = w;
-            let mut max_x = 0usize;
+    const BLOCK: usize = 16;
+    let mut min_bx = usize::MAX;
+    let mut max_bx = 0usize;
+    let mut min_by = usize::MAX;
+    let mut max_by = 0usize;
+
+    for by in (0..h).step_by(BLOCK) {
+        let bh = BLOCK.min(h - by);
+        for bx in (0..w).step_by(BLOCK) {
+            let bw = BLOCK.min(w - bx);
             let mut changed = false;
-            for x in 0..w {
-                let i = base + x * 3;
-                if prev[i].abs_diff(cur[i]) > 1
-                    || prev[i + 1].abs_diff(cur[i + 1]) > 1
-                    || prev[i + 2].abs_diff(cur[i + 2]) > 1
-                {
-                    changed = true;
-                    if x < min_x {
-                        min_x = x;
+            'block: for yy in 0..bh {
+                let base = (by + yy) * w * 3 + bx * 3;
+                for xx in 0..bw {
+                    let i = base + xx * 3;
+                    if prev[i].abs_diff(cur[i]) > 1
+                        || prev[i + 1].abs_diff(cur[i + 1]) > 1
+                        || prev[i + 2].abs_diff(cur[i + 2]) > 1
+                    {
+                        changed = true;
+                        break 'block;
                     }
-                    max_x = x;
                 }
             }
-            if !changed {
-                None
-            } else {
-                Some((min_x, max_x))
+            if changed {
+                min_bx = min_bx.min(bx);
+                max_bx = max_bx.max(bx);
+                min_by = min_by.min(by);
+                max_by = max_by.max(by);
             }
-        })
-        .collect();
-
-    let mut min_x = w;
-    let mut max_x = 0usize;
-    let mut min_y = h;
-    let mut max_y = 0usize;
-    for (y, row) in rows.iter().enumerate() {
-        if let Some((x0, x1)) = row {
-            if *x0 < min_x {
-                min_x = *x0;
-            }
-            if *x1 > max_x {
-                max_x = *x1;
-            }
-            if y < min_y {
-                min_y = y;
-            }
-            max_y = y;
         }
     }
-    if min_x == w {
+    if min_bx == usize::MAX {
         return None;
     }
-    // JPEG 4:2:0 的 MCU 是 16×16；把变化区域对齐到 16 像素，避免拼回整帧时出现块边界。
-    let x0 = (min_x / 16) * 16;
-    let y0 = (min_y / 16) * 16;
-    let x1 = (((max_x + 16) / 16) * 16).min(w);
-    let y1 = (((max_y + 16) / 16) * 16).min(h);
+    // 块坐标本身就是 16 的倍数，直接转成像素矩形。
+    let x0 = min_bx;
+    let y0 = min_by;
+    let x1 = ((max_bx + BLOCK) / BLOCK * BLOCK).min(w);
+    let y1 = ((max_by + BLOCK) / BLOCK * BLOCK).min(h);
     Some((
         x0 as u32,
         y0 as u32,
