@@ -24,11 +24,18 @@ writeFileSync(join(dataA, "config.json"), JSON.stringify(cfgA, null, 2));
 writeFileSync(join(dataB, "config.json"), JSON.stringify(cfgB, null, 2));
 
 function start(data, label) {
-  const child = spawn(process.execPath, [join(root, "backend/index.mjs")], {
-    cwd: join(root, "backend"),
-    env: { ...process.env, MS_PLUGIN_DATA_DIR: data },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const exe = process.env.LR_BACKEND_EXE;
+  const child = exe
+    ? spawn(join(root, exe), [], {
+        cwd: join(root, "backend"),
+        env: { ...process.env, MS_PLUGIN_DATA_DIR: data },
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+    : spawn(process.execPath, [join(root, "backend/index.mjs")], {
+        cwd: join(root, "backend"),
+        env: { ...process.env, MS_PLUGIN_DATA_DIR: data },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
   child.stderr.on("data", (d) => process.stderr.write(`[${label}] ` + d.toString()));
   let buf = "";
   const pending = new Map();

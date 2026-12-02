@@ -110,9 +110,9 @@
     {
       "plugin": "official-plugins/com.zhuangjie.lan-remote",
       "official": false,
-      "createTime": "2026-12-01T14:55:37.301Z",
-      "latestVersionUpdateTime": "2026-12-01T15:53:37.529Z",
-      "lastVersion": "1.0.1"
+      "createTime": "2026-12-01T15:00:41.409Z",
+      "latestVersionUpdateTime": "2026-12-02T01:03:41.565Z",
+      "lastVersion": "1.0.2"
     }
   ],
   "three-parties": [
