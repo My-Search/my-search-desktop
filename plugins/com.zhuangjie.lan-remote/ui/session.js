@@ -46,6 +46,8 @@
     fallbackStartedAt: 0,
     streamAbort: null,
     streamToken: 0,
+    closeTimer: null,
+    closeStarted: false,
     painting: false,
     pendingFrame: null,
     frameWidth: 0,
@@ -826,21 +828,64 @@
     showEnded(reason || "已主动断开远控");
   }
 
-  function showEnded(reason) {
+  function showEnded(reason, options) {
     state.ended = true;
     releaseAllKeys();
     setState("会话已结束", false);
     $("s-cursor").hidden = true;
-    setOverlay("远控已断开", reason || "会话已结束。", true, false);
+    var text = reason || "会话已结束。";
+    setOverlay("远控已断开", text, true, false);
     $("s-retry").hidden = true;
     $("s-close").hidden = false;
+    // 会话结束后不要留一个空的黑窗口：给用户看一小段断开原因，然后
+    // 和远控会话一起关掉。启动阶段就发现会话不存在时也走这条路径。
+    if (!options || options.autoClose !== false) {
+      $("s-overlay-desc").textContent = text + " 窗口即将自动关闭。";
+      scheduleAutoClose(1200);
+    }
   }
 
+  /** 关闭当前插件独立窗口；不要用 window.close()，它在 Windows 上只销毁
+   * WebView 内容、留下一个黑色的宿主窗口。Tauri 已给 plugin-win-* 授予
+   * core:window:allow-close，直接走官方 plugin:window|close 命令。 */
   function closeWindow() {
+    if (state.closeStarted) return;
+    state.closeStarted = true;
+    clearTimeout(state.closeTimer);
+    state.closeTimer = null;
+    var internals = null;
+    var label = "";
+    try {
+      internals = window.__TAURI_INTERNALS__ || null;
+      label = internals && internals.metadata && internals.metadata.currentWindow
+        ? String(internals.metadata.currentWindow.label || "")
+        : "";
+    } catch (e) { /* ignore */ }
+    if (internals && label && typeof internals.invoke === "function") {
+      Promise.resolve(internals.invoke("plugin:window|close", { label: label }))
+        .catch(function () { state.closeStarted = false; toast("关闭窗口失败，请用右上角关闭按钮。", true); });
+      return;
+    }
+    if (internals) {
+      // 有 Tauri 但拿不到窗口 label 时宁可不关，也不要退回 window.close()：
+      // 那会只销毁 WebView 内容，留下一个更难受的黑窗口。
+      state.closeStarted = false;
+      toast("关闭窗口失败，请用右上角关闭按钮。", true);
+      return;
+    }
+    // 浏览器预览环境没有 Tauri 窗口 API；window.close() 只用于这里。
     try { window.close(); } catch (e) { /* ignore */ }
     setTimeout(function () {
       if (!state.ended) showEnded("窗口已关闭，可回到主面板重新连接。");
     }, 400);
+  }
+
+  function scheduleAutoClose(delay) {
+    if (state.closeStarted || state.closeTimer) return;
+    state.closeTimer = setTimeout(function () {
+      state.closeTimer = null;
+      closeWindow();
+    }, Math.max(200, Number(delay) || 1200));
   }
 
   /* ======================= 数据 ======================= */
@@ -948,6 +993,7 @@
       clearTimeout(state.pollTimer);
       clearTimeout(state.loadTimer);
       clearTimeout(state.moveTimer);
+      clearTimeout(state.closeTimer);
       state.moveTimer = null;
       state.pendingMove = null;
       abortStream();

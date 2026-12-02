@@ -14,6 +14,16 @@ const sessionJs = await readFile(path.join(root, "ui", "session.js"), "utf8");
 
 const harness = String.raw`
 window.__ready = false;
+window.__closeCalls = [];
+window.__TAURI_INTERNALS__ = {
+name: "tauri",
+metadata: { currentWindow: { label: "plugin-win-test" } },
+invoke: function (cmd, args) {
+    window.__closeCalls.push({ cmd: cmd, args: args });
+    return Promise.resolve();
+  }
+};
+var __handlers = {};
 var ms = {
   backend: {
     call: function (method, params) {
@@ -35,9 +45,12 @@ var ms = {
       });
       return Promise.resolve({ ok: true });
     },
-    onNotification: function () { return function () {}; }
+    onNotification: function (name, fn) { __handlers[name] = fn; return function () {}; }
   },
   ui: {}
+};
+window.__sessionEnd = function (payload) {
+  if (__handlers["session-end"]) __handlers["session-end"](payload);
 };
 (async function(){
   var code = await (await fetch("/ui/session.js")).text();
@@ -147,6 +160,16 @@ console.log("display options", await ev("[...document.getElementById('s-display'
 await ev("document.getElementById('s-display').value='display-2'; document.getElementById('s-display').dispatchEvent(new Event('change'))");
 await waitFor("document.getElementById('s-resolution').textContent.indexOf('1920') === 0");
 console.log("display switched", await ev("document.getElementById('s-display').value + ' ' + document.getElementById('s-resolution').textContent"));
+// 会话结束自动关闭窗口回归：必须走 Tauri 的 plugin:window|close，
+// 不能退回 window.close()（Windows 上会留下黑色空窗口）。
+await ev("window.__sessionEnd({direction:'out',sessionId:'demo-session-001',reason:'被控端已断开'})");
+await waitFor("window.__closeCalls.length > 0", 3000);
+const closeCall = await ev("window.__closeCalls[0]");
+console.log("close call", JSON.stringify(closeCall));
+if (!closeCall || closeCall.cmd !== "plugin:window|close" || closeCall.args.label !== "plugin-win-test") {
+  throw new Error("会话结束后没有通过 plugin:window|close 关闭窗口");
+}
+console.log("overlay after end", await ev("document.getElementById('s-overlay').hidden + ' / ' + document.getElementById('s-overlay-title').textContent"));
 console.log("errors after switch", errors);
 chrome.kill();
 server.close();

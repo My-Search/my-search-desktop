@@ -37,7 +37,7 @@ import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS, CAPTURE_FPS_OPTIONS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.16";
+const PLUGIN_VERSION = "1.0.17";
 const OS = platform();
 
 /* ======================= 通道 ======================= */

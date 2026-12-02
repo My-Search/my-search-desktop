@@ -27,6 +27,8 @@
     settingsDirty: false,
     lastStatusKey: "",
     refreshing: false,
+    sessionWindowLabel: "",
+    sessionWindowId: "",
   };
 
   function alive() {
@@ -452,6 +454,9 @@
         toast((p && p.direction === "out" ? "已连接到 " : "已接受来自 ") + ((p && p.peerName) || "设备") + " 的远控");
       },
       "session-end": function (p) {
+        if (p && p.direction === "out" && (!state.sessionWindowId || p.sessionId === state.sessionWindowId)) {
+          closeSessionWindow();
+        }
         void refresh(true);
         toast("远控会话已结束" + (p && p.reason ? "：" + p.reason : ""));
       },
@@ -504,10 +509,30 @@
         isolated: false,
       });
       if (r === false) throw new Error("宿主拒绝了窗口打开请求");
+      state.sessionWindowLabel = typeof r === "string" ? r : "";
+      state.sessionWindowId = session.sessionId || "";
     } catch (e) {
       setConnectError("会话已建立，但无法打开独立窗口：" + errorText(e));
       toast("会话已建立，打开窗口失败", true);
     }
+  }
+
+  /** 关闭远控独立窗口。插件详情页和会话窗口都在 Tauri 主进程里，
+   * `plugin:window|close` 对 `plugin-win-*` 有授权；这样即使会话窗口的
+   * WebView 已经卡死/黑屏，主面板也能把残留的宿主窗口一起关掉。 */
+  function closeSessionWindow() {
+    var label = state.sessionWindowLabel;
+    state.sessionWindowLabel = "";
+    state.sessionWindowId = "";
+    if (!label) return;
+    try {
+      var internals = window.__TAURI_INTERNALS__;
+      if (internals && typeof internals.invoke === "function") {
+        void Promise.resolve(internals.invoke("plugin:window|close", { label: label })).catch(function () { /* 窗口可能已自行关闭 */ });
+        return;
+      }
+    } catch (e) { /* ignore */ }
+    // 浏览器预览没有 Tauri 窗口 API，不需要处理。
   }
 
   async function manualConnect() {
