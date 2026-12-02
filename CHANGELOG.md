@@ -12,6 +12,34 @@
 
 ---
 
+## v7.10.6 - 2026-12-02
+
+### 修复
+
+- **插件升级偶发失败（Windows 上提示「插件正在运行 / 替换旧版本失败」）**：根因有三个，
+  这次一起收掉：
+  1. **只停了直接子进程，没等整棵进程树**：`stop_backend` 以前只在「直接子进程没退出」时
+     才结束 Job Object；子进程（node）收到 deactivate 先退出后，它拉起的孙进程
+     （如 resource-monitor 的常驻 `powershell.exe`、lan-remote 的 `ms-remote-agent.exe`）仍活着，
+     并把插件目录当 cwd 锁住。现在**无论子进程是否优雅退出，都强制结束 Job Object 并轮询
+     `ActiveProcesses` 归零后才返回**，随后才做目录替换。
+  2. **Job Object 绑定竞态**：spawn 之后才 assign，且不检查返回值；子进程启动瞬间拉起的孙进程
+     可能逃出 Job（`.cmd → node` 尤甚），宿主在受限 Job 中时 assign 还会直接失败。现在
+     assign 失败会明确回退 `taskkill /T`，并在 assign 后用 ToolHelp 枚举后代补绑（两轮），
+     覆盖「绑定前出生」的进程。
+  3. **删除不是原子替换**：原来先 `remove_dir_all` 旧目录再 rename staging，删到一半撞到占用
+     会留下「删了一半」的残缺插件，错误分支还把新包删掉。现在改为**旧目录整体 rename 到
+     `plugins/.trash/<id>-<ts>` → staging rename 到正式位置 → 旧目录异步删除**；rename 失败
+     旧版本仍完整，staging rename 失败自动回滚，任何一步失败都不会破坏已安装版本。
+- **升级/卸载增加退避重试**：`remove_dir_all` 统一走 3–8 次退避重试（并在 Windows 上清只读
+  属性兜底一次），覆盖 Defender 实时扫描、索引服务、刚退出进程的瞬时占用。
+- **同一插件安装串行化**：新增进程内 `InstallSlot`，防止自动更新与手动升级同时写 staging、
+  互相踩 rename；跨插件仍可并发。
+- **启动清理残留**：新增 `cleanup_install_leftovers`，应用启动时后台清理 `.staging` 与
+  `.trash`（清理失败不影响插件运行，下次启动继续清）；`plugin_link_dir` 切换目录挂载前
+  也会先停进程树。
+- **失败可诊断**：安装/更新失败现在会写入插件日志（`plugin-log`），不再只在界面上闪一下。
+
 ## v7.10.5 - 2026-12-01
 
 ### 修复

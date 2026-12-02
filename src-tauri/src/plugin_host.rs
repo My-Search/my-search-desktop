@@ -51,6 +51,12 @@ use crate::credential_store;
 
 /// 插件目录名（应用数据目录下）
 const PLUGINS_DIR: &str = "plugins";
+/// 覆盖安装时旧版本的临时回收目录（`plugins/.trash`，应用启动时清理）
+///
+/// 升级不再「原地删旧目录再 rename」：先把旧目录整体 rename 到这里，再把
+/// staging 换到正式位置。这样任何一步失败都能回滚，且不会出现「删了一半」
+/// 的残缺插件。点目录不会被插件枚举 / 云备份收走。
+const PLUGIN_TRASH_DIR: &str = ".trash";
 /// 插件私有数据目录名（后端进程的数据落这里，前端插件走 localStorage）
 const PLUGIN_DATA_DIR: &str = "plugin-data";
 /// 插件日志目录名
@@ -557,15 +563,161 @@ pub struct PluginFileEntry {
     pub size: u64,
 }
 
+/// 正在安装 / 更新的插件 id（同一插件串行，跨插件仍可并发）。
+///
+/// 前端 `busy` 只挡单个窗口，挡不住「自动更新 + 手动升级」两条入口同时进来；
+/// 两个安装线程会各自写 staging、互相踩 rename。这里做进程内最后一道串行。
+static INSTALLING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct InstallSlot {
+    plugin_id: String,
+}
+
+impl InstallSlot {
+    fn acquire(plugin_id: &str) -> Result<Self, String> {
+        let mut set = INSTALLING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !set.insert(plugin_id.to_string()) {
+            return Err(err("该插件正在安装/更新中，请稍候重试"));
+        }
+        Ok(Self {
+            plugin_id: plugin_id.to_string(),
+        })
+    }
+}
+
+impl Drop for InstallSlot {
+    fn drop(&mut self) {
+        let mut set = INSTALLING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.remove(&self.plugin_id);
+    }
+}
+
+/// 带退避重试地删除目录。
+///
+/// 为什么需要：Windows 上 Defender 实时扫描、索引服务、刚退出的进程都会在
+/// 短时间内占着文件句柄；一次 `remove_dir_all` 失败不代表永远失败。升级路径
+/// 不能因为一个瞬时占用就报错，更不能把半删的目录留在插件位置上。
+#[allow(unused_assignments)]
+fn remove_dir_all_retry(path: &Path, attempts: u32) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let attempts = attempts.max(1);
+    let mut last: Option<std::io::Error> = None;
+    for i in 0..attempts {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last = Some(e);
+                if i + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(120 * (i as u64 + 1)));
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // 最后一轮：清掉只读属性再试一次（用户手工动过 / 解压出来的文件可能带只读位）
+        clear_readonly_tree(path);
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "删除目录失败")
+    }))
+}
+
+#[cfg(windows)]
+fn clear_readonly_tree(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                clear_readonly_tree(&entry.path());
+            }
+        }
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+fn rename_retry(from: &Path, to: &Path, attempts: u32) -> std::io::Result<()> {
+    let attempts = attempts.max(1);
+    let mut last: Option<std::io::Error> = None;
+    for i in 0..attempts {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last = Some(e);
+                if i + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(100 + 50 * i as u64));
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "重命名失败")
+    }))
+}
+
+/// 用 staging 原子替换正式目录（纯文件操作，便于单测）。
+///
+/// 顺序：旧目录整体 rename 到 `trash` → staging rename 到正式位置。
+/// 关键不变量：**失败时正式位置要么是完整旧版本、要么是完整新版本**，绝不
+/// 出现「删了一半的旧目录」。旧目录的物理删除由调用方异步完成（删不掉就留给
+/// 下次启动清理，不影响插件运行）。
+fn replace_plugin_dir(staging: &Path, dest: &Path, trash: &Path) -> Result<(), String> {
+    if !dest.exists() {
+        return std::fs::rename(staging, dest).map_err(|e| err(format!("落盘失败: {e}")));
+    }
+    if let Some(parent) = trash.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| err(format!("创建回收目录失败: {e}")))?;
+    }
+    // 先「挪走旧版本」而不是「删掉旧版本」：rename 是原子的，失败时旧版本仍完整。
+    rename_retry(dest, trash, 6).map_err(|e| {
+        err(format!(
+            "替换旧版本失败（插件文件仍被占用，请退出插件后重试）: {e}"
+        ))
+    })?;
+    match std::fs::rename(staging, dest) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // 回滚：旧版本必须回到原位，避免留下「新版本没进去、旧版本也不在」
+            if let Err(rollback) = std::fs::rename(trash, dest) {
+                return Err(err(format!(
+                    "落盘失败且回滚失败，旧版本暂存在 {}（请重启应用后重试）: {e}；回滚: {rollback}",
+                    trash.display()
+                )));
+            }
+            Err(err(format!("落盘失败（已回滚到旧版本）: {e}")))
+        }
+    }
+}
+
 /// 安装插件：把前端解析并校验过的文件原子落盘到 `plugins/<id>/`。
 ///
 /// 流程：写 `.staging/<id>-<ts>` → 校验 `plugin.json` 存在且 id 匹配 →
-/// 删旧目录 → rename 到正式目录。任何一步失败都不会破坏已安装版本。
+/// 旧目录整体挪到 `.trash` → staging rename 到正式目录。
 ///
-/// **覆盖安装（更新）时先停掉该插件的后台进程**：Windows 上运行中的 exe
-/// （以及它可能打开的同目录文件）会占着文件句柄，直接 `remove_dir_all` 旧目录
-/// 会失败，用户看到的就是「更新失败（原因：插件正在运行）」。`plugin_remove`
-/// 早有这一步，安装路径此前漏了，导致「运行中插件无法更新」。
+/// **覆盖安装（更新）时先停掉整棵后台进程树**：Windows 上运行中的 exe、以及
+/// 把插件目录当 CWD 的孙进程（如 node 后端拉起的 powershell / 辅助 exe）都会
+/// 锁住目录，rename / remove 都会失败，用户看到的就是「更新失败（插件正在运行）」。
+/// `stop_backend` 现在会强制结束 Job Object 并等待整棵树退出。
+///
+/// **绝不再原地 `remove_dir_all` 旧目录**：删除不是原子操作，删到一半撞到占用
+/// 会留下残缺插件。rename 到 `.trash` 失败时旧版本仍完整，staging rename 失败
+/// 还会自动回滚。
 ///
 /// 阻塞体（停进程最长等 graceSec 秒）丢进 `spawn_blocking`，不卡窗口消息循环
 /// （与 `plugin_backend_*` 同一套线程模型）。
@@ -575,9 +727,17 @@ pub async fn plugin_install(
     plugin_id: String,
     files: Vec<InstallFile>,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || plugin_install_inner(&app, plugin_id, files))
-        .await
-        .map_err(|e| err(format!("安装任务执行失败: {e}")))?
+    let app_for_log = app.clone();
+    let id_for_log = plugin_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        plugin_install_inner(&app, plugin_id, files)
+    })
+    .await
+    .map_err(|e| err(format!("安装任务执行失败: {e}")))?;
+    if let Err(e) = &result {
+        append_log(&app_for_log, &id_for_log, &format!("安装/更新失败: {e}"));
+    }
+    result
 }
 
 fn plugin_install_inner(
@@ -589,6 +749,8 @@ fn plugin_install_inner(
     if files.is_empty() {
         return Err(err("安装包为空"));
     }
+    // 同一插件的安装串行化（自动更新与手动升级可能同时进入）
+    let _slot = InstallSlot::acquire(&plugin_id)?;
 
     let root = plugins_root(app)?;
     let staging_root = root.join(".staging");
@@ -660,41 +822,41 @@ fn plugin_install_inner(
         )));
     }
 
-    // 原子替换：删旧目录后再 rename（Windows 上目标存在时 rename 会失败）
+    // 原子替换：先把旧目录整体挪到 .trash，再把 staging 换入正式位置。
+    // 先停进程树（对未运行的插件幂等）：运行中的 exe / 孙进程会把插件目录
+    // 当作 cwd 锁住，Windows 上 rename 与 remove 都会失败。
     let dest_dir = root.join(&plugin_id);
-    if dest_dir.exists() {
-        // 覆盖安装前先停后台进程：运行中的 exe / 已打开的文件会占住句柄，
-        // Windows 上直接删目录必然失败（更新失败的根因——「插件正在运行」）。
-        // 对未运行的插件是幂等的。
-        let was_alive = backend_is_alive(&plugin_id);
-        let _ = stop_backend(app, &plugin_id, true);
-        std::fs::remove_dir_all(&dest_dir).map_err(|e| {
-            let _ = std::fs::remove_dir_all(&staging);
-            err(format!("替换旧版本失败: {e}"))
-        })?;
-        std::fs::rename(&staging, &dest_dir).map_err(|e| {
-            let _ = std::fs::remove_dir_all(&staging);
-            err(format!("落盘失败: {e}"))
-        })?;
-        // 更新前在运行的 → 用新版本重新拉起，否则「更新」会把插件悄悄弄停：
-        // 网关的 auto_start 策略没变，前端 reconcile 判定「无变化」不会再起它。
-        // 仅当新清单仍声明后台进程时才重建（更新可能移除了 backend）。
-        // 先用新清单校准网关里的后台入口，避免入口路径变了还用旧值去 spawn。
-        if was_alive && manifest.get("backend").is_some() {
-            apply_backend_entry_from_manifest(&plugin_id, &manifest);
-            append_log(app, &plugin_id, "更新完成，正在用新版本重启后台进程");
-            if let Err(e) = spawn_backend(app, &plugin_id) {
-                // 文件已更新成功，进程起不来是插件自身的问题，不该让「安装」报失败
-                append_log(app, &plugin_id, &format!("更新后重启后台进程失败: {e}"));
-            }
-        }
-        return Ok(dest_dir.to_string_lossy().to_string());
-    }
-    std::fs::rename(&staging, &dest_dir).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&staging);
-        err(format!("落盘失败: {e}"))
-    })?;
+    let was_alive = backend_is_alive(&plugin_id);
+    let _ = stop_backend(app, &plugin_id, true);
 
+    let trash = root
+        .join(PLUGIN_TRASH_DIR)
+        .join(format!("{plugin_id}-{stamp}"));
+    if let Err(e) = replace_plugin_dir(&staging, &dest_dir, &trash) {
+        let _ = remove_dir_all_retry(&staging, 3);
+        return Err(e);
+    }
+
+    // 旧版本异步删除：此刻新版本已就位，删不掉（残留进程 / 扫描占用）也不影响
+    // 插件运行，留给下次启动的 cleanup_install_leftovers 继续清。
+    if trash.exists() {
+        std::thread::spawn(move || {
+            let _ = remove_dir_all_retry(&trash, 10);
+        });
+    }
+
+    // 更新前在运行的 → 用新版本重新拉起，否则「更新」会把插件悄悄弄停：
+    // 网关的 auto_start 策略没变，前端 reconcile 判定「无变化」不会再起它。
+    // 仅当新清单仍声明后台进程时才重建（更新可能移除了 backend）。
+    // 先用新清单校准网关里的后台入口，避免入口路径变了还用旧值去 spawn。
+    if was_alive && manifest.get("backend").is_some() {
+        apply_backend_entry_from_manifest(&plugin_id, &manifest);
+        append_log(app, &plugin_id, "更新完成，正在用新版本重启后台进程");
+        if let Err(e) = spawn_backend(app, &plugin_id) {
+            // 文件已更新成功，进程起不来是插件自身的问题，不该让「安装」报失败
+            append_log(app, &plugin_id, &format!("更新后重启后台进程失败: {e}"));
+        }
+    }
     Ok(dest_dir.to_string_lossy().to_string())
 }
 
@@ -738,18 +900,19 @@ fn apply_backend_entry_from_manifest(plugin_id: &str, manifest: &Value) {
 #[tauri::command]
 pub fn plugin_remove(app: AppHandle, plugin_id: String) -> Result<(), String> {
     let dir = plugin_dir(&app, &plugin_id)?;
-    // 先停进程：Windows 上运行中的 exe 会占着文件句柄，直接删目录会失败
+    // 先停整棵进程树：Windows 上运行中的 exe / 孙进程会锁住目录
     let _ = stop_backend(&app, &plugin_id, true);
     // 开发挂载的插件：目录删除后监听必然失效，顺手摘掉（避免句柄悬空）
     crate::plugin_watch::unwatch_plugin(&plugin_id);
+    // 先关子窗口：WebView 释放后再删目录，避免偶发的占用
+    close_plugin_windows(&app, &plugin_id);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| err(format!("删除插件目录失败: {e}")))?;
+        remove_dir_all_retry(&dir, 8)
+            .map_err(|e| err(format!("删除插件目录失败: {e}")))?;
     }
     if let Ok(log) = plugin_log_path(&app, &plugin_id) {
         let _ = std::fs::remove_file(log);
     }
-    // 关闭该插件可能已打开的所有独立子窗口
-    close_plugin_windows(&app, &plugin_id);
     if let Ok(mut g) = GATEWAY.lock() {
         g.remove(&plugin_id);
     }
@@ -773,7 +936,8 @@ pub fn plugin_purge_data(app: AppHandle, plugin_id: String) -> Result<(), String
         .join(PLUGIN_DATA_DIR)
         .join(&plugin_id);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| err(format!("删除插件数据失败: {e}")))?;
+        remove_dir_all_retry(&dir, 8)
+            .map_err(|e| err(format!("删除插件数据失败: {e}")))?;
     }
     Ok(())
 }
@@ -800,7 +964,11 @@ pub fn plugin_link_dir(app: AppHandle, plugin_id: String, dir: String) -> Result
     std::fs::create_dir_all(&root).map_err(|e| err(format!("创建插件目录失败: {e}")))?;
     let dest = root.join(&plugin_id);
     if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| err(format!("清理旧目录失败: {e}")))?;
+        // 从「已安装且运行中」切到目录挂载：旧目录里的 exe 会被占用，
+        // 先停进程树，避免 remove 失败（与覆盖安装同一套规则）。
+        let _ = stop_backend(&app, &plugin_id, true);
+        remove_dir_all_retry(&dest, 8)
+            .map_err(|e| err(format!("清理旧目录失败: {e}")))?;
     }
     std::fs::create_dir_all(&dest).map_err(|e| err(format!("创建目录失败: {e}")))?;
     std::fs::write(
@@ -2820,6 +2988,7 @@ fn stop_backend_with_grace(
     let Some(handle) = handle else {
         return Ok(());
     };
+    let pid = handle.state.lock().ok().and_then(|st| st.pid);
     if let Ok(mut st) = handle.state.lock() {
         st.status = "stopping".into();
         st.stop_requested = requested;
@@ -2832,6 +3001,16 @@ fn stop_backend_with_grace(
             let _ = stdin.flush();
         }
     }
+    // Job 不可用时（宿主在受限 Job 中）没有可靠的「整树结束」信号，
+    // 别等满 grace：尽早在根进程还活着时用 taskkill /T 把树收掉。
+    #[cfg(windows)]
+    let deadline = Instant::now()
+        + if handle.job == 0 {
+            Duration::from_millis(300)
+        } else {
+            grace
+        };
+    #[cfg(unix)]
     let deadline = Instant::now() + grace;
     let mut exited = false;
     while Instant::now() < deadline {
@@ -2843,9 +3022,16 @@ fn stop_backend_with_grace(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    if !exited {
-        kill_tree(&handle);
-    }
+    // 关键：即使直接子进程已退出，也要把整棵树收干净。
+    // 直接子进程（node）收到 deactivate 先退出时，它拉起的孙进程
+    // （powershell / 辅助 exe）可能还活着，并把插件目录当 cwd 锁住；
+    // 旧实现只在「子进程没退出」时才 kill_tree，孙进程只能靠 watchdog
+    // 500ms 轮询后关 Job 的异步终止——与紧接着的目录替换形成竞态，
+    // 这正是「有时候升级失败」的主因。
+    kill_tree(&handle, pid);
+    // 等 Job 里 ActiveProcesses 归零（或超时），确保目录锁已释放再返回；
+    // plugin_install 拿到返回值后会立即 rename 插件目录。
+    wait_tree_exit(&handle, pid, Duration::from_secs(2));
     // 无论优雅退出还是强杀：进程都没了，立刻失败在途调用（否则调用方要等满超时）
     reject_all_pending(&handle, "后端进程已停止");
     // 清掉 stdin 句柄，避免后续误写
@@ -2858,18 +3044,31 @@ fn stop_backend_with_grace(
     snapshot.pid = None;
     snapshot.memory_bytes = None;
     emit_state(app, &snapshot);
-    append_log(app, plugin_id, "已停止后台进程");
+    if exited {
+        append_log(app, plugin_id, "已停止后台进程（优雅退出，进程树已清空）");
+    } else {
+        append_log(app, plugin_id, "已停止后台进程（已强制结束进程树）");
+    }
     Ok(())
 }
 
-/// 结束进程树：Windows 结束 Job Object，Unix 杀进程组
-fn kill_tree(handle: &Arc<BackendHandle>) {
+/// 结束进程树：Windows 结束 Job Object（Job 不可用时回退 taskkill /T），Unix 杀进程组
+fn kill_tree(handle: &Arc<BackendHandle>, pid: Option<u32>) {
     #[cfg(windows)]
     unsafe {
-        terminate_job_object(handle.job);
+        if handle.job != 0 {
+            terminate_job_object(handle.job);
+        } else if let Some(pid) = pid {
+            // Job 绑定失败（宿主运行在另一个不允许 breakaway 的 Job 里）
+            // → 按父进程链强杀整棵树，至少把已知的孙进程带走。
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
     }
     #[cfg(unix)]
-    unsafe {
+    {
+        let _ = pid;
         // 先温和，再强杀
         libc::killpg(handle.pgid, libc::SIGTERM);
         std::thread::sleep(Duration::from_millis(300));
@@ -2879,6 +3078,79 @@ fn kill_tree(handle: &Arc<BackendHandle>) {
         let _ = guard.kill();
         let _ = guard.wait();
     }
+}
+
+/// 等整棵进程树真正结束（Windows 看 Job 的活跃进程数；Job 不可用时看根进程）。
+#[cfg(windows)]
+fn wait_tree_exit(handle: &Arc<BackendHandle>, pid: Option<u32>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    if handle.job != 0 {
+        loop {
+            match unsafe { job_active_processes(handle.job) } {
+                Some(0) => return,
+                Some(_) => {}
+                None => {
+                    // Job 句柄可能已被 watchdog 关闭（KILL_ON_JOB_CLOSE 的终止是异步的），
+                    // 给系统一点时间把进程收干净，避免紧接着的目录 rename 撞上残留句柄。
+                    std::thread::sleep(Duration::from_millis(300));
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    } else if let Some(pid) = pid {
+        while Instant::now() < deadline {
+            if !process_alive(pid) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_tree_exit(_handle: &Arc<BackendHandle>, _pid: Option<u32>, _timeout: Duration) {
+    // Unix 的 killpg(SIGKILL) 之后给内核一点回收时间即可
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[cfg(windows)]
+unsafe fn job_active_processes(job: usize) -> Option<u32> {
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    };
+    if job == 0 {
+        return None;
+    }
+    let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+    let ok = QueryInformationJobObject(
+        job as windows_sys::Win32::Foundation::HANDLE,
+        JobObjectBasicAccountingInformation,
+        &mut info as *mut _ as *mut core::ffi::c_void,
+        std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+        std::ptr::null_mut(),
+    );
+    if ok == 0 {
+        None
+    } else {
+        Some(info.ActiveProcesses)
+    }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(handle) };
+    true
 }
 
 /// 取插件进程内存占用（字节）
@@ -2927,6 +3199,10 @@ unsafe fn process_memory_bytes(pid: u32) -> Option<u64> {
 }
 
 /// Windows：创建 Job Object 并接管子进程（宿主退出/崩溃 → 整棵树一起结束）
+///
+/// 返回 0 表示 Job 不可用：宿主本身运行在另一个不允许 breakaway 的 Job 中时，
+/// `AssignProcessToJobObject` 会失败。调用方据此回退到 `taskkill /T`，不能
+/// 假装「已经托管」——否则孙进程会一直残留并锁住插件目录。
 #[cfg(windows)]
 unsafe fn assign_job_object(pid: u32) -> usize {
     use windows_sys::Win32::System::JobObjects::{
@@ -2951,11 +3227,84 @@ unsafe fn assign_job_object(pid: u32) -> usize {
         std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
     );
     let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
-    if !process.is_null() {
-        AssignProcessToJobObject(job, process);
-        windows_sys::Win32::Foundation::CloseHandle(process);
+    if process.is_null() {
+        windows_sys::Win32::Foundation::CloseHandle(job);
+        return 0;
     }
+    let assigned = AssignProcessToJobObject(job, process);
+    windows_sys::Win32::Foundation::CloseHandle(process);
+    if assigned == 0 {
+        windows_sys::Win32::Foundation::CloseHandle(job);
+        eprintln!(
+            "[插件] 后台进程无法加入 Job Object（宿主可能运行在受限 Job 中），将回退到 taskkill 清理进程树"
+        );
+        return 0;
+    }
+    // spawn 返回后才 assign，子进程可能已经拉起了孙进程（.cmd → node、
+    // node → powershell）。这些「绑定前出生」的进程不会自动继承 Job，
+    // 必须补绑；否则结束 Job 时它们仍活着并锁着插件目录。
+    assign_descendants_to_job(job as usize, pid);
+    std::thread::sleep(Duration::from_millis(20));
+    assign_descendants_to_job(job as usize, pid);
     job as usize
+}
+
+/// 把 root_pid 的所有后代进程补绑进 Job（已绑定的会返回失败，忽略即可）。
+#[cfg(windows)]
+unsafe fn assign_descendants_to_job(job: usize, root_pid: u32) {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+
+    if job == 0 {
+        return;
+    }
+    let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snapshot.is_null() {
+        return;
+    }
+    let mut entries: Vec<(u32, u32)> = Vec::new();
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if Process32FirstW(snapshot, &mut entry) != 0 {
+        loop {
+            if entry.th32ProcessID != 0 {
+                entries.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            }
+            if Process32NextW(snapshot, &mut entry) == 0 {
+                break;
+            }
+        }
+    }
+    windows_sys::Win32::Foundation::CloseHandle(snapshot);
+
+    let mut frontier: Vec<u32> = vec![root_pid];
+    let mut seen: HashSet<u32> = HashSet::new();
+    seen.insert(root_pid);
+    while !frontier.is_empty() {
+        let mut next: Vec<u32> = Vec::new();
+        for (pid, ppid) in &entries {
+            if frontier.contains(ppid) && seen.insert(*pid) {
+                next.push(*pid);
+            }
+        }
+        for pid in &next {
+            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, *pid);
+            if !process.is_null() {
+                let _ = AssignProcessToJobObject(
+                    job as windows_sys::Win32::Foundation::HANDLE,
+                    process,
+                );
+                windows_sys::Win32::Foundation::CloseHandle(process);
+            }
+        }
+        frontier = next;
+    }
 }
 
 #[cfg(windows)]
@@ -3097,6 +3446,30 @@ pub fn shutdown_all(app: &AppHandle) {
     for id in ids {
         let _ = stop_backend_with_grace(app, &id, true, grace);
     }
+}
+
+/// 应用启动时清理安装中断留下的 `.staging` / `.trash`。
+///
+/// `.staging` 是未完成的安装包，`.trash` 是升级换下来的旧版本；两者都不属于
+/// 已安装插件。放到后台线程做：大插件（node_modules）可能很大，清理慢不能
+/// 挡住 setup 与自启动；删不掉（还有残留进程占着）就留给下次启动继续清。
+pub fn cleanup_install_leftovers(app: &AppHandle) {
+    let Ok(root) = plugins_root(app) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for dir in [root.join(".staging"), root.join(PLUGIN_TRASH_DIR)] {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = remove_dir_all_retry(&path, 8);
+                }
+            }
+        }
+    });
 }
 
 /// 只对「开机自启」的插件拉起后台进程（应用启动时调用一次）。
@@ -3411,5 +3784,70 @@ mod tests {
             decide_sync_action(Some(("on-demand", false)), "on-demand", true),
             SyncAction::None
         );
+    }
+
+    // ===== 覆盖安装的原子替换（回归：「删一半旧版本」） =====
+
+    fn swap_test_root(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "ms-swap-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn replace_plugin_dir_swaps_atomically_and_keeps_old_in_trash() {
+        use super::replace_plugin_dir;
+        use std::fs;
+
+        let base = swap_test_root("swap");
+        let dest = base.join("com.test.a");
+        let staging = base.join(".staging").join("com.test.a-1");
+        let trash = base.join(".trash").join("com.test.a-1");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("old.txt"), "old").unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("plugin.json"), "{}").unwrap();
+
+        replace_plugin_dir(&staging, &dest, &trash).expect("替换应成功");
+        assert!(dest.join("plugin.json").is_file(), "新版本已就位");
+        assert!(!dest.join("old.txt").exists(), "旧文件不残留");
+        assert!(trash.join("old.txt").is_file(), "旧版本完整地在回收目录里");
+        assert!(!staging.exists(), "staging 已被 rename 走");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn replace_plugin_dir_install_without_old_version() {
+        use super::replace_plugin_dir;
+        use std::fs;
+
+        let base = swap_test_root("fresh");
+        let dest = base.join("com.test.b");
+        let staging = base.join(".staging").join("com.test.b-1");
+        let trash = base.join(".trash").join("com.test.b-1");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("plugin.json"), "{}").unwrap();
+
+        replace_plugin_dir(&staging, &dest, &trash).expect("全新安装应成功");
+        assert!(dest.join("plugin.json").is_file());
+        assert!(!trash.exists(), "没有旧版本就不产生回收目录");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_slot_serializes_same_plugin_only() {
+        use super::InstallSlot;
+        let id = format!("com.test.slot{}", std::process::id());
+        let first = InstallSlot::acquire(&id).expect("首次应拿到安装槽");
+        assert!(InstallSlot::acquire(&id).is_err(), "同 id 第二次应被拒绝");
+        drop(first);
+        assert!(InstallSlot::acquire(&id).is_ok(), "释放后应能再次安装");
     }
 }

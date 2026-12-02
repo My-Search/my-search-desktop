@@ -4601,6 +4601,8 @@ pub fn run() {
             // 先加载插件网关快照，再按「已启用插件 + 实际授予权限」按需挂载原生钩子与监听：
             // 未安装或禁用对应插件时绝不挂载低级鼠标钩子（WH_MOUSE_LL）或剪贴板监听窗口。
             plugin_host::load_gateway_snapshot(app.handle());
+            // 清理上次升级/安装中断留下的暂存与回收目录（异步，不挡启动）
+            plugin_host::cleanup_install_leftovers(app.handle());
             mouse_gesture::set_enabled(
                 mouse_gesture::read_gesture_pref(app.handle()).unwrap_or(true),
             );

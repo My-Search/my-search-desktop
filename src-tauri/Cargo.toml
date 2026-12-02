@@ -1,6 +1,6 @@
 [package]
 name = "my-search-desktop"
-version = "7.10.5"
+version = "7.10.6"
 description = "我的搜索桌面版 - 订阅式搜索工具"
 authors = ["zhuangjie"]
 edition = "2021"
@@ -81,6 +81,8 @@ windows-sys = { version = "0.60", features = [
   "Win32_System_JobObjects",
   "Win32_System_Threading",
   "Win32_System_ProcessStatus",
+  # ToolHelp：spawn 后枚举后代进程补绑 Job（cmd → node 的启动竞态）
+  "Win32_System_Diagnostics_ToolHelp",
   # 截屏 / 附件 / 剪贴板历史用到的子系统（feature 未开时对应 mod 会被 cfg 掉，
   # 报错形式是「cannot find X in Win32」／「could not find DataExchange in System」）
   "Win32_Graphics_Gdi",       # HDC / HBITMAP / ICONINFO / WNDCLASSW / RegisterClassW
