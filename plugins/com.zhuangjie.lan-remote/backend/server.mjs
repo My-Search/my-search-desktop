@@ -209,7 +209,10 @@ export class ControlServer {
       const authKey = Buffer.from(hashB64, "base64");
       let ok = false;
       try {
-        ok = verifyProof(authKey, { serverNonce, clientNonce, viewerId, epoch: cfg.tempEpoch }, auth.proof);
+        // fixed 凭据不是临时密码：proof 必须按挑战发出时的 epoch 校验。
+        // 如果这里用 cfg.tempEpoch，临时密码恰好轮换时 fixed 会被误判为密码错误。
+        const proofEpoch = mode === "fixed" ? Number(challenge.epoch) : Number(cfg.tempEpoch);
+        ok = verifyProof(authKey, { serverNonce, clientNonce, viewerId, epoch: proofEpoch }, auth.proof);
       } catch {
         ok = false;
       }

@@ -1,9 +1,9 @@
 //! Windows Graphics Capture (WGC) 抓屏后端。
 //!
 //! WGC 走 GPU 捕获后，优先用 D3D11 VideoProcessor 在 GPU 上缩放到目标分辨率，
-//! 再回读 1600×900 的 staging 纹理。旧实现回读整张 2560×1440 纹理（约 14.7MB），
-//! 每帧 Map + CPU 缩放会吃掉 20~30ms，导致浏览器实际只有 20 帧左右。
-//! VideoProcessor 不可用时自动回退到原来的 CPU 缩放路径。
+//! 再回读 1280×720 的 staging 纹理。帧池必须保持显示器完整尺寸；WGC 不会自动
+//! 把画面缩放到帧池，帧池小于显示器时只会截取左上角。
+//! VideoProcessor 不可用时自动回退到 CPU 缩放路径。
 
 use std::mem::ManuallyDrop;
 
@@ -20,7 +20,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
     ID3D11VideoContext, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView, D3D11_BIND_RENDER_TARGET,
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
@@ -314,12 +315,11 @@ impl WgcCapture {
                 .CreateForMonitor(monitor)
                 .map_err(|e| format!("WGC 创建显示器捕获项失败: {e}"))?;
             let size = item.Size().map_err(|e| format!("WGC 取尺寸失败: {e}"))?;
-            // WGC 的 frame pool 尺寸就是输出尺寸：在 GPU 侧先缩到目标宽度，
-            // 再回读 staging，避免每帧把 2560×1440（14.7MB）整张拷到 CPU。
-            let target_w = 1600u32.min(size.Width.max(1) as u32);
-            let target_h = (((size.Height as f64) * (target_w as f64) / (size.Width.max(1) as f64))
-                .round()
-                .max(1.0)) as u32;
+            // 帧池尺寸必须是显示器的完整尺寸。WGC 不会把画面缩放到帧池：
+            // 帧池小于显示器时只会截取左上角一块（用户看到的就是“画面不完整”）。
+            // 缩放放到 grab() 里做：GPU 可用时用 VideoProcessor，否则回退 CPU。
+            let target_w = size.Width.max(1) as u32;
+            let target_h = size.Height.max(1) as u32;
 
             let mut d3d_device: Option<ID3D11Device> = None;
             let mut d3d_context: Option<ID3D11DeviceContext> = None;
@@ -327,7 +327,7 @@ impl WgcCapture {
                 None::<&IDXGIAdapter>,
                 D3D_DRIVER_TYPE_HARDWARE,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut d3d_device),

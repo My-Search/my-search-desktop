@@ -2,13 +2,13 @@
   "$schema": "../../packages/plugin-types/plugin.schema.json",
   "id": "com.zhuangjie.lan-remote",
   "name": "局域网远控",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "apiVersion": 1,
   "minAppVersion": "7.10.3",
   "autoUpdate": true,
   "author": "zhuangjie",
   "description": "同一局域网内的远程桌面：控制码 + 固定/临时密码、端到端加密、历史设备一键重连、在线状态与安全日志",
-  "changelog": "1.0.9：修复 1.0.8 的远控可用性问题。WGC 每次取帧会显式释放旧帧，避免 6 帧池耗尽导致只有几帧/秒、画面卡顿；画面改为 1280 宽并让 canvas 按 contain 完整显示，解决画面显示不全；会话窗解码去掉额外参数，降低主线程解码延迟，鼠标与画面更同步。修复历史记录里固定密码连不上：临时密码失败时会用同一密码自动重试固定模式，密码弹窗可切换临时/固定。被控端新增全局快捷键 Ctrl+Alt+Shift+X，可随时结束远控。",
+  "changelog": "1.0.10：修复远控画面不完整。WGC 帧池此前固定为 1600×900，小于被控端显示器时只会截取左上角；现改为显示器完整尺寸，再缩放到 1280 宽，完整画面不再丢失任务栏/右侧内容。固定密码偶发密码错误也一并修复：fixed 凭据的 proof 改用挑战发出时的 epoch 校验，不再受临时密码轮换影响。",
   "homepage": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "repository": "https://github.com/My-Search/my-search-desktop/tree/master/plugins/com.zhuangjie.lan-remote",
   "icon": "icon.svg",
@@ -49,4 +49,5 @@
     "maxRestarts": 2
   }
 }
+
 
