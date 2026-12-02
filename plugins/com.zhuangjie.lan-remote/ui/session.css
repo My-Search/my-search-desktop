@@ -69,6 +69,13 @@
 .s-stat svg { width: 12px; height: 12px; }
 .s-stat b { font-weight: 500; color: #c8d3e6; }
 .s-stat.hint { opacity: .72; }
+.s-stat.s-kbd { background: transparent; font-family: inherit; }
+.s-stat.s-kbd.on {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--s-ok) 55%, var(--s-line));
+  color: var(--s-ok);
+}
+.s-stat.s-kbd.on b { color: var(--s-ok); }
 
 .s-actions { display: flex; gap: 7px; flex: none; align-items: center; }
 .s-quality {

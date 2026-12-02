@@ -19,6 +19,8 @@ mod capture;
 mod input;
 mod vault;
 #[cfg(windows)]
+mod keyboard_hook;
+#[cfg(windows)]
 mod wgc;
 
 use base64::Engine;
@@ -99,6 +101,17 @@ fn fail(writer: &Writer, id: Value, error: String) {
 }
 
 fn main() {
+    // 独立键盘钩子模式由插件后台专门拉起；不要初始化抓屏/热键，避免多占资源。
+    if std::env::args().any(|a| a == "--keyboard-hook") {
+        #[cfg(windows)]
+        std::process::exit(keyboard_hook::run());
+        #[cfg(not(windows))]
+        {
+            eprintln!("[ms-remote-agent] 键盘钩子仅支持 Windows");
+            std::process::exit(1);
+        }
+    }
+
     if let Err(e) = capture::init_process() {
         eprintln!("[ms-remote-agent] DPI 初始化失败: {e}");
     }

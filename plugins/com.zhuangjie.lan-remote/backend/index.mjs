@@ -32,11 +32,12 @@ import {
 import { connectRemote, RemoteSession } from "./client.mjs";
 import { Discovery, externalIPv4Interfaces } from "./discovery.mjs";
 import { Helper } from "./helper.mjs";
+import { KeyboardHook } from "./keyboard-hook.mjs";
 import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.11";
+const PLUGIN_VERSION = "1.0.12";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -81,6 +82,12 @@ let shuttingDown = false;
 let rotateTimer = null;
 
 const helperLog = (level, message) => log(level, `helper: ${message}`);
+const keyboardHook = new KeyboardHook((level, message) => log(level, `keyboard: ${message}`));
+keyboardHook.on("exit", () => {
+  if (activeOut) activeOut.keyboardNative = false;
+  notify("keyboard-capture", { active: false });
+  notifyStatus();
+});
 
 function sessionLive(session) {
   return Boolean(session && !session.closed);
@@ -124,6 +131,7 @@ function clearActiveOut(reason, onlySession = null) {
   const cur = activeOut;
   if (!cur) return false;
   if (onlySession && cur.session !== onlySession) return false;
+  keyboardHook.stop();
   activeOut = null;
   void cur.hub?.stop();
   notify("session-end", {
@@ -209,6 +217,7 @@ function status() {
     version: PLUGIN_VERSION,
     device: { id: cfg.deviceId, name: cfg.deviceName, addresses: addresses(), os: OS },
     captureQuality: publicQuality(cfg.captureQuality),
+    keyboardCapture: keyboardHook.active,
     control: publicControl(cfg),
     service: {
       enabled: cfg.serviceEnabled,
@@ -748,6 +757,38 @@ async function handle(id, method, params) {
       const r = await requestQualityChange(out, preset);
       if (r.ok) notifyStatus();
       result(id, r);
+      return;
+    }
+
+    case "remote.keyboardCaptureStart": {
+      const out = liveActiveOut();
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      if (!out.keyboardNative || !keyboardHook.active) {
+        const r = await keyboardHook.start((key) => {
+          if (!activeOut || activeOut.session !== out.session || !sessionLive(out.session)) return;
+          out.session.sendInput({ t: "key", vk: Number(key.vk) || 0, down: Boolean(key.down) });
+        });
+        if (!r.ok) {
+          result(id, r);
+          return;
+        }
+        out.keyboardNative = true;
+      }
+      notify("keyboard-capture", { active: true });
+      notifyStatus();
+      result(id, { ok: true, active: true });
+      return;
+    }
+
+    case "remote.keyboardCaptureStop": {
+      keyboardHook.stop();
+      if (activeOut) activeOut.keyboardNative = false;
+      notify("keyboard-capture", { active: false });
+      notifyStatus();
+      result(id, { ok: true, active: false });
       return;
     }
 

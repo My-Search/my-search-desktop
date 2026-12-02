@@ -19,6 +19,10 @@
     screen: { width: 0, height: 0 },
     quality: "hd",
     qualityBusy: false,
+    keyboardNative: false,
+    keyboardWanted: true,
+    keyboardBusy: false,
+    focused: document.hasFocus(),
     startedAt: 0,
     ended: false,
     loading: true,
@@ -440,6 +444,76 @@
     }
   }
 
+  function renderKeyboardState() {
+    var btn = $("s-keyboard-btn");
+    var text = $("s-keyboard-text");
+    if (btn) {
+      btn.classList.toggle("on", state.keyboardNative);
+      btn.title = state.keyboardNative
+        ? "按键已直达远程；点击释放键盘到本机"
+        : "点击接管键盘：按键只发往远程，不进入本机";
+    }
+    if (text) text.textContent = state.keyboardNative ? "键盘接管中" : "键盘本地";
+  }
+
+  async function startKeyboardCapture(force) {
+    if (state.ended || state.keyboardBusy || state.keyboardNative) return;
+    if (!state.focused) return;
+    if (!force && !state.keyboardWanted) return;
+    if (!state.info || !state.info.sessionId) return;
+    state.keyboardBusy = true;
+    try {
+      var r = await call("remote.keyboardCaptureStart", {});
+      if (!r || !r.ok) throw new Error((r && r.message) || "后台拒绝接管键盘");
+      if (state.ended || !state.focused) {
+        // 启动过程中窗口已失焦/已断开：立刻撤销，别把本机键盘扣在后台。
+        state.keyboardNative = false;
+        await call("remote.keyboardCaptureStop", {}).catch(function () { /* ignore */ });
+        renderKeyboardState();
+        return;
+      }
+      state.keyboardNative = true;
+      state.keyboardWanted = true;
+      renderKeyboardState();
+      toast("键盘已接管：按键直达远程，不再进入本机");
+    } catch (e) {
+      state.keyboardNative = false;
+      state.keyboardWanted = false;
+      renderKeyboardState();
+      toast("键盘接管失败，已退回窗口捕获：" + (e && e.message ? e.message : e), true);
+    } finally {
+      state.keyboardBusy = false;
+    }
+  }
+
+  async function stopKeyboardCapture(keepWanted) {
+    if (!state.keyboardNative || state.keyboardBusy) return;
+    state.keyboardBusy = true;
+    try {
+      await call("remote.keyboardCaptureStop", {});
+    } catch (e) {
+      /* 断开/窗口关闭时后台可能已结束，忽略 */
+    } finally {
+      state.keyboardNative = false;
+      if (!keepWanted) state.keyboardWanted = false;
+      renderKeyboardState();
+      state.keyboardBusy = false;
+    }
+  }
+
+  function onWindowFocus() {
+    state.focused = true;
+    focusStage();
+    if (state.keyboardWanted) void startKeyboardCapture(true);
+  }
+
+  function onWindowBlur() {
+    // 鼠标点到本机其他窗口时立即释放钩子，避免把本机键盘继续吞掉。
+    state.focused = false;
+    void stopKeyboardCapture(true);
+    releaseAllKeys();
+  }
+
   /**
    * 鼠标移动只保留「最新位置」：上一笔 HTTP 输入还没回来时不再叠请求，
    * 回来后再补发最后一个点。这样网络/后台稍慢时不会积压一串旧坐标，
@@ -556,7 +630,7 @@
   }
 
   function onKeyDown(e) {
-    if (state.ended) return;
+    if (state.ended || state.keyboardNative) return;
     if (e.key === "F11") {
       e.preventDefault();
       toggleFullscreen();
@@ -574,7 +648,7 @@
   }
 
   function onKeyUp(e) {
-    if (state.ended) return;
+    if (state.ended || state.keyboardNative) return;
     if (e.key === "F11") return;
     var vk = vkFromEvent(e);
     if (!vk) return;
@@ -682,6 +756,11 @@
         }
       });
       if (typeof off === "function") state.offs.push(off);
+      var offKb = ms.backend.onNotification("keyboard-capture", function (p) {
+        state.keyboardNative = Boolean(p && p.active);
+        renderKeyboardState();
+      });
+      if (typeof offKb === "function") state.offs.push(offKb);
     } catch (e) {
       /* ignore */
     }
@@ -691,7 +770,8 @@
     var stage = $("s-stage");
     stage.tabIndex = 0;
     focusStage();
-    window.addEventListener("focus", focusStage);
+    renderKeyboardState();
+    window.addEventListener("focus", onWindowFocus);
     stage.addEventListener("mousemove", onMouseMove);
     stage.addEventListener("mousedown", onMouseDown);
     stage.addEventListener("mouseup", onMouseUp);
@@ -706,10 +786,20 @@
 
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("blur", releaseAllKeys);
+    window.addEventListener("blur", onWindowBlur);
     document.addEventListener("fullscreenchange", updateFullscreenButton);
 
     $("s-fullscreen").addEventListener("click", toggleFullscreen);
+    if ($("s-keyboard-btn")) {
+      $("s-keyboard-btn").addEventListener("click", function () {
+        state.focused = true;
+        if (state.keyboardNative) void stopKeyboardCapture(false);
+        else {
+          state.keyboardWanted = true;
+          void startKeyboardCapture(true);
+        }
+      });
+    }
     if ($("s-quality")) {
       $("s-quality").addEventListener("change", function () {
         void changeQuality(this.value);
@@ -736,6 +826,9 @@
       stopFallback();
       releaseAllKeys();
       state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
+      if (state.keyboardNative) {
+        void call("remote.keyboardCaptureStop", {}).catch(function () { /* ignore */ });
+      }
       // 关闭会话窗口等同于断开远控；RPC 与 keepalive 各发一次，任一通道可用即可。
       if (!state.ended && state.info && state.info.sessionId) {
         void call("remote.disconnect", { sessionId: state.info.sessionId }).catch(function () { /* ignore */ });
@@ -759,6 +852,11 @@
     await loadInfo(false);
     subscribe();
     state.pollTimer = setInterval(function () { void loadInfo(true); }, 4000);
+    if (state.focused) void startKeyboardCapture(true);
+    setTimeout(function () {
+      state.focused = document.hasFocus();
+      if (!state.ended && state.focused) void startKeyboardCapture(true);
+    }, 350);
   }
 
   void boot();

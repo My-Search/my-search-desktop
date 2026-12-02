@@ -70,6 +70,17 @@ const rpcInput = await B.call("remote.input", { data: { t: "mouse", action: "mov
 console.log("remote.input", rpcInput.result);
 if (!rpcInput.result || !rpcInput.result.ok) throw new Error("remote.input 兼容通道失败");
 
+const kbStart = await B.call("remote.keyboardCaptureStart", {});
+console.log("keyboardCaptureStart", kbStart.result || kbStart);
+if (!kbStart.result || !kbStart.result.ok) throw new Error("键盘接管启动失败");
+const stKb = await B.call("status");
+console.log("keyboardCapture status", stKb.result && stKb.result.keyboardCapture);
+if (!stKb.result || !stKb.result.keyboardCapture) throw new Error("键盘接管状态未置位");
+const kbStop = await B.call("remote.keyboardCaptureStop", {});
+console.log("keyboardCaptureStop", kbStop.result || kbStop);
+const stKb2 = await B.call("status");
+if (!stKb2.result || stKb2.result.keyboardCapture) throw new Error("键盘接管状态未复位");
+
 const sessionHtml = await readFile(path.join(root, "ui/session.html"), "utf8");
 const sessionCss = await readFile(path.join(root, "ui/session.css"), "utf8");
 const sessionJs = await readFile(path.join(root, "ui/session.js"), "utf8");
