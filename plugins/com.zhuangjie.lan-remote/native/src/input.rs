@@ -1,16 +1,18 @@
 //! SendInput 键鼠注入。
 //!
-//! 首版只支持主屏绝对坐标；多屏/DXGI 二期。
+//! 多显示器绝对坐标注入：按当前选中显示器的矩形映射到 Windows 虚拟桌面，
+//! 副屏负坐标也能正确处理。
 //! 注入的是“当前前台窗口”，不强制抢焦点——这是远控固有语义。
 
 use serde_json::Value;
+use crate::displays::DisplayInfo;
 
 #[cfg(windows)]
-pub fn mouse(params: &Value) -> Result<(), String> {
+pub fn mouse(params: &Value, display: &DisplayInfo) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
         MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_WHEEL,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
     };
 
     let action = params
@@ -26,9 +28,17 @@ pub fn mouse(params: &Value) -> Result<(), String> {
 
     if matches!(action, "move" | "down" | "up") {
         if let (Some(nx), Some(ny)) = (nx, ny) {
-            let dx = (nx.clamp(0.0, 1.0) * 65535.0).round() as i32;
-            let dy = (ny.clamp(0.0, 1.0) * 65535.0).round() as i32;
-            send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, dx, dy, 0)?;
+            let (vx, vy, vw, vh) = virtual_screen();
+            let screen_x = display.x as f64 + nx.clamp(0.0, 1.0) * (display.w.max(1) - 1) as f64;
+            let screen_y = display.y as f64 + ny.clamp(0.0, 1.0) * (display.h.max(1) - 1) as f64;
+            let dx = (((screen_x - vx as f64) / vw.max(1) as f64) * 65535.0).round() as i32;
+            let dy = (((screen_y - vy as f64) / vh.max(1) as f64) * 65535.0).round() as i32;
+            send_mouse(
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                dx,
+                dy,
+                0,
+            )?;
         }
         // move 只移动光标，不涉及按键；不能继续走下面的按键映射。
         if action == "move" {
@@ -56,6 +66,22 @@ pub fn mouse(params: &Value) -> Result<(), String> {
         0
     };
     send_mouse(flags, 0, 0, data)
+}
+
+#[cfg(windows)]
+fn virtual_screen() -> (i32, i32, i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    }
 }
 
 #[cfg(windows)]
@@ -158,7 +184,7 @@ fn is_extended(vk: u16) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn mouse(_params: &Value) -> Result<(), String> {
+pub fn mouse(_params: &Value, _display: &DisplayInfo) -> Result<(), String> {
     Err("当前平台未实现输入注入".into())
 }
 

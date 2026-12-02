@@ -20,8 +20,18 @@ var ms = {
       if (method === "remote.sessionInfo") return Promise.resolve({
         ok: true, sessionId: "demo-session-001", peerName: "工作室台式机",
         host: "192.168.1.8", port: 45931, screen: { width: 1280, height: 720 },
+        display: { id: "primary", name: "DISPLAY1", x: 0, y: 0, w: 1280, h: 720, primary: true, scale: 1 },
+        displays: [
+          { id: "primary", name: "DISPLAY1", x: 0, y: 0, w: 1280, h: 720, primary: true, scale: 1 },
+          { id: "display-2", name: "DISPLAY2", x: 1280, y: 0, w: 1920, h: 1080, primary: false, scale: 1 }
+        ],
         cursorOverlay: true,
         streamUrl: "/stream", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
+      });
+      if (method === "remote.setDisplay") return Promise.resolve({
+        ok: true,
+        display: { id: "display-2", name: "DISPLAY2", x: 1280, y: 0, w: 1920, h: 1080, primary: false, scale: 1 },
+        screen: { width: 1920, height: 1080 }
       });
       return Promise.resolve({ ok: true });
     },
@@ -130,6 +140,12 @@ console.log("overlay hidden", await ev("document.getElementById('s-overlay').hid
 console.log("cursor hidden", await ev("document.getElementById('s-cursor').hidden"));
 console.log("cursor pos", await ev("document.getElementById('s-cursor').style.left + ' ' + document.getElementById('s-cursor').style.top"));
 console.log("resolution", await ev("document.getElementById('s-resolution').textContent"));
+console.log("display select visible", await ev("!document.getElementById('s-display-wrap').hidden"));
+console.log("display options", await ev("[...document.getElementById('s-display').options].map(o=>o.textContent).join(' | ')"));
+await ev("document.getElementById('s-display').value='display-2'; document.getElementById('s-display').dispatchEvent(new Event('change'))");
+await waitFor("document.getElementById('s-resolution').textContent.indexOf('1920') === 0");
+console.log("display switched", await ev("document.getElementById('s-display').value + ' ' + document.getElementById('s-resolution').textContent"));
+console.log("errors after switch", errors);
 chrome.kill();
 server.close();
 process.exit(0);

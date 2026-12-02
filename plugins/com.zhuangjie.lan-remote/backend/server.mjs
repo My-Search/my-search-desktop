@@ -38,6 +38,8 @@ export class ControlServer {
     this.port = 0;
     this.active = null;
     this.failures = new Map();
+    this.displays = [];
+    this.displayRefreshAt = 0;
     this.onFrame = (frame) => {
       if (this.active) this.active.sendFrame(frame);
     };
@@ -104,6 +106,43 @@ export class ControlServer {
     } else {
       rec.count += 1;
     }
+  }
+
+  normalizeDisplays(raw) {
+    const source = Array.isArray(raw?.displays) ? raw.displays : raw?.display ? [raw.display] : [];
+    return source
+      .filter((item) => item && typeof item === "object")
+      .map((item, index) => ({
+        id: String(item.id || (item.primary ? "primary" : `display-${index + 1}`)),
+        name: String(item.name || (item.primary ? "主显示器" : `显示器 ${index + 1}`)).slice(0, 80),
+        x: Number(item.x) || 0,
+        y: Number(item.y) || 0,
+        w: Math.max(1, Number(item.w) || 1),
+        h: Math.max(1, Number(item.h) || 1),
+        primary: item.primary === true,
+        scale: Number(item.scale) || 1,
+      }));
+  }
+
+  async refreshDisplays(force = false) {
+    if (!force && this.displays.length && Date.now() - this.displayRefreshAt < 1000) {
+      return this.displays;
+    }
+    try {
+      const raw = await this.helper.displaysList();
+      const list = this.normalizeDisplays(raw);
+      if (list.length) {
+        this.displays = list;
+        this.displayRefreshAt = Date.now();
+      }
+    } catch (e) {
+      this.log("debug", `枚举显示器失败: ${e?.message || e}`);
+    }
+    return this.displays;
+  }
+
+  getDisplays() {
+    return this.displays;
   }
 
   async handleSocket(socket) {
@@ -237,6 +276,23 @@ export class ControlServer {
       // 避免双光标，也让指针反馈不再受 JPEG 帧率限制。老查看器保持原行为。
       const wantsCursorOverlay = hello.cursorOverlay === true;
       const qualityInfo = publicQuality(requestedQuality, requestedFps);
+      const displays = await this.refreshDisplays(true);
+      const fallbackDisplay = {
+        id: "primary",
+        name: "主显示器",
+        x: 0,
+        y: 0,
+        w: Math.max(1, Number(screen?.width) || 0),
+        h: Math.max(1, Number(screen?.height) || 0),
+        primary: true,
+        scale: 1,
+      };
+      const availableDisplays = displays.length ? displays : [fallbackDisplay];
+      // 查看器请求的 id 不存在时回退主屏，ready 会带回真正选中的屏幕。
+      const selectedDisplay =
+        availableDisplays.find((d) => d.id === String(hello.display || "")) ||
+        availableDisplays.find((d) => d.primary) ||
+        availableDisplays[0];
       const peer = {
         id: viewerId,
         name: String(hello.viewerName ?? "查看器").slice(0, 32),
@@ -246,7 +302,9 @@ export class ControlServer {
         t: "ready",
         v: 1,
         sessionId,
-        screen: screen || { width: 0, height: 0 },
+        screen: { width: selectedDisplay.w, height: selectedDisplay.h },
+        display: selectedDisplay,
+        displays: availableDisplays,
         // 给查看器看的「被控设备」身份；不是查看器自己的身份。
         peer: { id: cfg.deviceId, name: cfg.deviceName },
         epoch: cfg.tempEpoch,
@@ -254,7 +312,6 @@ export class ControlServer {
         fps: requestedFps,
         cursorOverlay: wantsCursorOverlay,
       };
-      socket.write(encodeMessage(TYPE_JSON, JSON.stringify(ready), sendState));
 
       const session = new IncomingSession({
         server: this,
@@ -267,23 +324,33 @@ export class ControlServer {
         quality: requestedQuality,
         fps: requestedFps,
         cursorOverlay: wantsCursorOverlay,
+        display: selectedDisplay,
+        displays: availableDisplays,
         log: this.log,
       });
       this.active = session;
-      this.notify("session-start", {
-        direction: "in",
-        sessionId,
-        peerName: peer.name,
-        peerId: peer.id,
-        host: ip,
-      });
-      this.audit({ type: "in", result: "ok", host: ip, peerName: peer.name });
       this.log("info", `${peer.name} (${ip}) 已连接并认证`);
       try {
-        await this.helper.captureStart({
+        const started = await this.helper.captureStart({
           ...captureParams(requestedQuality, requestedFps),
           cursor: !wantsCursorOverlay,
+          display: selectedDisplay.id,
         });
+        const actualDisplays = this.normalizeDisplays(started);
+        if (actualDisplays.length) {
+          session.displays = actualDisplays;
+          this.displays = actualDisplays;
+          this.displayRefreshAt = Date.now();
+        }
+        const actual =
+          this.normalizeDisplays({ display: started?.display })[0] ||
+          session.displays.find((d) => d.id === selectedDisplay.id) ||
+          selectedDisplay;
+        session.display = actual;
+        ready.display = actual;
+        ready.displays = session.displays;
+        ready.screen = { width: actual.w, height: actual.h };
+        socket.write(encodeMessage(TYPE_JSON, JSON.stringify(ready), sendState));
       } catch (e) {
         const message = `抓屏启动失败：${e?.message || e}`;
         this.log("error", message);
@@ -296,6 +363,14 @@ export class ControlServer {
         setTimeout(() => socket.destroy(), 150);
         return;
       }
+      this.notify("session-start", {
+        direction: "in",
+        sessionId,
+        peerName: peer.name,
+        peerId: peer.id,
+        host: ip,
+      });
+      this.audit({ type: "in", result: "ok", host: ip, peerName: peer.name });
       session.attach();
       // 新查看器没有底图，立即让被控端补一张整帧，不再等固定 keyframe 周期。
       void this.helper.call("capture.keyframe", {}, 3000).catch((e) => {
@@ -316,7 +391,10 @@ export class ControlServer {
 }
 
 class IncomingSession {
-  constructor({ server, socket, reader, sendState, recvKey, peer, sessionId, quality, fps, cursorOverlay, log }) {
+  constructor({
+    server, socket, reader, sendState, recvKey, peer, sessionId, quality, fps,
+    cursorOverlay, display, displays, log,
+  }) {
     this.server = server;
     this.socket = socket;
     this.reader = reader;
@@ -327,7 +405,10 @@ class IncomingSession {
     this.quality = quality || "hd";
     this.fps = normalizeCaptureFps(fps);
     this.cursorOverlay = cursorOverlay === true;
+    this.display = display || { id: "primary" };
+    this.displays = Array.isArray(displays) ? displays : [];
     this.qualityBusy = false;
+    this.displayBusy = false;
     this.log = log;
     this.closed = false;
     this.needKeyframe = false;
@@ -367,6 +448,8 @@ class IncomingSession {
             .catch((e) => this.log("debug", `键盘注入失败: ${e?.message || e}`));
         } else if (data.t === "quality") {
           void this.applyQuality(data.preset, data.fps);
+        } else if (data.t === "display") {
+          void this.applyDisplay(data.id);
         } else if (data.t === "bye") {
           this.close("对方主动断开");
         }
@@ -403,6 +486,7 @@ class IncomingSession {
       await this.server.helper.captureStart({
         ...captureParams(quality, nextFps),
         cursor: !this.cursorOverlay,
+        display: this.display.id,
       });
       this.quality = quality;
       this.fps = nextFps;
@@ -413,6 +497,69 @@ class IncomingSession {
       this.sendJson({ t: "quality", ok: false, code: "E_HELPER", message: e?.message || "画质切换失败" });
     } finally {
       this.qualityBusy = false;
+    }
+  }
+
+  async applyDisplay(id) {
+    if (this.closed) return;
+    const wanted = String(id || "");
+    if (!wanted) {
+      this.sendJson({ t: "display", ok: false, code: "E_BAD_DISPLAY", message: "缺少显示器 id" });
+      return;
+    }
+    if (wanted === this.display.id) {
+      this.sendJson({
+        t: "display",
+        ok: true,
+        display: this.display,
+        displays: this.displays,
+        screen: { width: this.display.w, height: this.display.h },
+      });
+      return;
+    }
+    if (this.displayBusy || this.qualityBusy) {
+      this.sendJson({ t: "display", ok: false, code: "E_BUSY", message: "画面参数正在切换" });
+      return;
+    }
+    this.displayBusy = true;
+    try {
+      const list = await this.server.refreshDisplays(true);
+      const target = list.find((d) => d.id === wanted);
+      if (!target) {
+        this.sendJson({
+          t: "display",
+          ok: false,
+          code: "E_NO_DISPLAY",
+          message: "远端已找不到这块显示器",
+          displays: list,
+        });
+        return;
+      }
+      await this.server.helper.captureStart({
+        ...captureParams(this.quality, this.fps),
+        cursor: !this.cursorOverlay,
+        display: target.id,
+      });
+      this.display = target;
+      this.displays = list;
+      this.server.log("info", `切换远端显示器：${target.name} (${target.w}×${target.h})`);
+      this.sendJson({
+        t: "display",
+        ok: true,
+        display: target,
+        displays: list,
+        screen: { width: target.w, height: target.h },
+      });
+      void this.server.helper.call("capture.keyframe", {}, 3000).catch(() => {});
+    } catch (e) {
+      this.sendJson({
+        t: "display",
+        ok: false,
+        code: "E_HELPER",
+        message: e?.message || "切换显示器失败",
+      });
+    } finally {
+      this.displayBusy = false;
     }
   }
 

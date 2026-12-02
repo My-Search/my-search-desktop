@@ -16,6 +16,7 @@
 //! 注意：stdout 只允许写上述二进制帧；日志一律走 stderr。
 
 mod capture;
+mod displays;
 mod input;
 mod vault;
 #[cfg(windows)]
@@ -155,36 +156,31 @@ fn main() {
 
         match cmd.as_str() {
             "hello" => {
-                let (w, h) = capture::screen_size();
+                let list = displays::list();
+                let primary = list.iter().find(|d| d.primary).cloned().unwrap_or_else(displays::primary);
+                let w = primary.w;
+                let h = primary.h;
                 ok(
                     &writer,
                     id,
                     json!({
                         "version": HELPER_VERSION,
                         "screen": { "w": w, "h": h },
-                        "displays": [{
-                            "id": "primary",
-                            "x": 0, "y": 0,
-                            "w": w, "h": h,
-                            "scale": 1,
-                            "primary": true
-                        }]
+                        "display": primary.json(),
+                        "displays": displays::json_list(&list)
                     }),
                 );
             }
             "displays.list" => {
-                let (w, h) = capture::screen_size();
+                let list = displays::list();
+                let primary = list.iter().find(|d| d.primary).cloned().unwrap_or_else(displays::primary);
                 ok(
                     &writer,
                     id,
                     json!({
-                        "displays": [{
-                            "id": "primary",
-                            "x": 0, "y": 0,
-                            "w": w, "h": h,
-                            "scale": 1,
-                            "primary": true
-                        }]
+                        "screen": { "w": primary.w, "h": primary.h },
+                        "display": primary.json(),
+                        "displays": displays::json_list(&list)
                     }),
                 );
             }
@@ -213,18 +209,40 @@ fn main() {
                     .get("cursor")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
+                let display = match params.get("display").and_then(|v| v.as_str()) {
+                    Some(display_id) => match displays::by_id(display_id) {
+                        Some(d) => d,
+                        None => {
+                            fail(&writer, id.clone(), format!("显示器不存在：{display_id}"));
+                            continue;
+                        }
+                    },
+                    None => displays::primary(),
+                };
                 if let Ok(mut s) = settings.lock() {
                     s.max_w = max_w;
                     s.quality = quality;
                     s.fps = fps;
                     s.cursor = cursor;
+                    s.display = display.clone();
                 }
                 running.store(true, Ordering::SeqCst);
-                let (w, h) = capture::screen_size();
+                let w = display.w;
+                let h = display.h;
                 ok(
                     &writer,
                     id,
-                    json!({ "ok": true, "screenW": w, "screenH": h, "maxW": max_w, "quality": quality, "fps": fps, "cursor": cursor }),
+                    json!({
+                        "ok": true,
+                        "screenW": w,
+                        "screenH": h,
+                        "maxW": max_w,
+                        "quality": quality,
+                        "fps": fps,
+                        "cursor": cursor,
+                        "display": display.json(),
+                        "displays": displays::json_list(&displays::list())
+                    }),
                 );
             }
             "capture.keyframe" => {
@@ -235,10 +253,16 @@ fn main() {
                 running.store(false, Ordering::SeqCst);
                 ok(&writer, id, json!({ "ok": true }));
             }
-            "input.mouse" => match input::mouse(&params) {
-                Ok(()) => ok(&writer, id, json!({ "ok": true })),
-                Err(e) => fail(&writer, id, e),
-            },
+            "input.mouse" => {
+                let display = settings
+                    .lock()
+                    .map(|s| s.display.clone())
+                    .unwrap_or_else(|_| displays::primary());
+                match input::mouse(&params, &display) {
+                    Ok(()) => ok(&writer, id, json!({ "ok": true })),
+                    Err(e) => fail(&writer, id, e),
+                }
+            }
             "input.key" => match input::key(&params) {
                 Ok(()) => ok(&writer, id, json!({ "ok": true })),
                 Err(e) => fail(&writer, id, e),

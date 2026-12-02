@@ -65,9 +65,25 @@ console.log("default fps", sessionInfo.quality && sessionInfo.quality.fps);
 if (!sessionInfo.quality || Number(sessionInfo.quality.fps) !== 60) throw new Error("默认帧率不是 60");
 if (sessionInfo.cursorOverlay !== true) throw new Error("查看器没有启用独立光标层");
 console.log("cursor overlay", sessionInfo.cursorOverlay);
+if (!sessionInfo.display || !sessionInfo.display.id) throw new Error("会话缺少当前显示器");
+if (!Array.isArray(sessionInfo.displays) || !sessionInfo.displays.length) throw new Error("会话缺少显示器列表");
+console.log("displays", sessionInfo.display.id, sessionInfo.displays.length);
+const sameDisplay = await B.call("remote.setDisplay", { display: sessionInfo.display.id });
+console.log("setDisplay same", sameDisplay.result);
+if (!sameDisplay.result || !sameDisplay.result.ok) throw new Error("切换到当前显示器失败");
+const badDisplay = await B.call("remote.setDisplay", { display: "display-does-not-exist" });
+console.log("setDisplay bad", badDisplay.result);
+if (!badDisplay.result || badDisplay.result.ok || badDisplay.result.code !== "E_NO_DISPLAY") {
+  throw new Error("不存在的显示器没有被拒绝");
+}
 
 await new Promise((r) => setTimeout(r, 1200));
-const frame = await B.call("remote.frame", { seq: -1 });
+let frame = null;
+for (let i = 0; i < 12; i += 1) {
+  frame = await B.call("remote.frame", { seq: -1 });
+  if (frame.result && frame.result.ok && frame.result.jpeg) break;
+  await new Promise((r) => setTimeout(r, 400));
+}
 console.log("remote.frame", frame.result && frame.result.ok, frame.result && frame.result.seq, frame.result && frame.result.jpeg ? frame.result.jpeg.length : 0);
 if (!frame.result || !frame.result.ok || !frame.result.jpeg) throw new Error("remote.frame 兼容通道失败");
 const rpcInput = await B.call("remote.input", { data: { t: "mouse", action: "move", nx: 0.5, ny: 0.5 } });
@@ -214,6 +230,8 @@ await waitFor("document.getElementById('s-overlay').hidden === true", 8000);
 const natural = await ev("document.getElementById('s-stream').width");
 console.log("frameWidth", natural);
 if (!natural) throw new Error("MJPEG 未渲染");
+console.log("single display hidden", await ev("document.getElementById('s-display-wrap').hidden"));
+if (!(await ev("document.getElementById('s-display-wrap').hidden"))) throw new Error("单屏时仍显示屏幕选择器");
 const input = await ev(`(async function(){
   var r = await fetch(window.__info.inputUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: "mouse", action: "move", nx: 0.4, ny: 0.4 }) });
   return { status: r.status, body: await r.text() };

@@ -46,7 +46,7 @@
   background: linear-gradient(135deg, #4f8cff, #775cff);
   box-shadow: 0 0 18px rgba(91, 134, 255, .32);
 }
-.s-brand-mark svg { width: 30px; height: 30px; display: block; }
+#session.lr-session .s-brand-mark svg { width: 38px; height: 38px; display: block; fill: none; stroke: none; }
 .s-brand-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .s-brand-text strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-brand-text span { display: flex; align-items: center; gap: 6px; color: var(--s-muted); font-size: 9.5px; }
@@ -92,6 +92,8 @@
   color: #c9d4e6; font-size: 10px; cursor: pointer;
 }
 .s-quality option { color: #111827; background: #f8fafc; }
+.s-display[hidden] { display: none; }
+.s-display select { max-width: 132px; }
 .s-btn {
   display: inline-flex; align-items: center; gap: 5px;
   height: 30px; padding: 0 11px;

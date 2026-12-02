@@ -150,8 +150,8 @@ export class Helper extends EventEmitter {
     return Buffer.from(String(r?.data ?? ""), "base64");
   }
 
-  async captureStart({ maxW = 1280, quality = 80, fps = 60, cursor = true } = {}) {
-    return await this.call("capture.start", { maxW, quality, fps, cursor });
+  async captureStart({ maxW = 1280, quality = 80, fps = 60, cursor = true, display = undefined } = {}) {
+    return await this.call("capture.start", { maxW, quality, fps, cursor, display });
   }
 
   async captureStop() {
@@ -161,6 +161,10 @@ export class Helper extends EventEmitter {
     } catch {
       /* ignore */
     }
+  }
+
+  async displaysList() {
+    return await this.call("displays.list", {}, 5000);
   }
 
   async stop() {

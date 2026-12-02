@@ -37,7 +37,7 @@ import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.14";
+const PLUGIN_VERSION = "1.0.15";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -124,6 +124,45 @@ function requestQualityChange(out, preset, fps) {
   });
 }
 
+function requestDisplayChange(out, displayId) {
+  const session = out?.session;
+  if (!sessionLive(session)) {
+    return Promise.resolve({ ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+  }
+  const wanted = String(displayId || "");
+  if (!wanted) return Promise.resolve({ ok: false, code: "E_DISPLAY", message: "请选择远端显示器" });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      session.off("display", onDisplay);
+      resolve(value);
+    };
+    const onDisplay = (data) => {
+      if (data && data.ok && data.display) {
+        finish({
+          ok: true,
+          display: data.display,
+          displays: data.displays || session.displays,
+          screen: data.screen || session.screen,
+        });
+      } else {
+        finish({
+          ok: false,
+          code: data?.code || "E_DISPLAY",
+          message: data?.message || "切换显示器失败",
+          displays: data?.displays || session.displays,
+        });
+      }
+    };
+    const timer = setTimeout(() => finish({ ok: false, code: "E_TIMEOUT", message: "切换显示器超时" }), 6000);
+    session.once("display", onDisplay);
+    if (!session.sendDisplay(wanted)) finish({ ok: false, code: "E_NETWORK", message: "显示器切换指令发送失败" });
+  });
+}
+
 /**
  * 清理已经不存在的主动会话。activeOut 必须和“会话对象仍存活”绑定，
  * 不能因为历史记录、上次连接或 close 事件漏掉就一直显示“控制中”。
@@ -198,6 +237,7 @@ function activeSnapshot() {
       peerId: activeOut.peerId,
       host: activeOut.host,
       startedAt: activeOut.startedAt,
+      display: activeOut.session.display || null,
     };
   }
   if (server?.active && !server.active.closed) {
@@ -207,6 +247,7 @@ function activeSnapshot() {
       peerName: server.active.peer.name,
       peerId: server.active.peer.id,
       host: server.active.peer.host,
+      display: server.active.display || null,
     };
   }
   return null;
@@ -482,6 +523,8 @@ async function doConnect(params) {
       peerName: session.peer?.name || target.peerName,
       width: session.screen.width,
       height: session.screen.height,
+      display: session.display,
+      displays: session.displays,
     }),
   });
   const urls = await hub.start();
@@ -550,6 +593,8 @@ async function doConnect(params) {
       host: target.host,
       port: target.port,
       screen: session.screen,
+      display: session.display,
+      displays: session.displays,
       quality: session.quality,
       cursorOverlay: session.cursorOverlay === true,
       ...urls,
@@ -751,10 +796,24 @@ async function handle(id, method, params) {
         host: out.host,
         port: out.port,
         screen: out.session.screen,
+        display: out.session.display,
+        displays: out.session.displays,
         quality: out.session.quality,
         cursorOverlay: out.session.cursorOverlay === true,
         ...out.urls,
       });
+      return;
+    }
+
+    case "remote.setDisplay": {
+      const out = liveActiveOut();
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      const r = await requestDisplayChange(out, params?.display ?? params?.id);
+      if (r.ok) notifyStatus();
+      result(id, r);
       return;
     }
 

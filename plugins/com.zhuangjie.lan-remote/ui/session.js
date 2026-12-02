@@ -17,10 +17,13 @@
     inputUrl: "",
     streamUrl: "",
     screen: { width: 0, height: 0 },
+    display: null,
+    displays: [],
     quality: "hd",
     fps: 60,
     cursorOverlay: false,
     qualityBusy: false,
+    displayBusy: false,
     keyboardNative: false,
     keyboardWanted: true,
     keyboardBusy: false,
@@ -97,11 +100,52 @@
     $("s-dot").className = "s-dot " + (ok ? "ok" : "bad");
   }
 
+  function displayLabel(d, index) {
+    var name = d && d.primary ? "主屏" : "屏幕 " + (index + 1);
+    var size = d && d.w && d.h ? " · " + d.w + "×" + d.h : "";
+    return name + size;
+  }
+
+  function renderDisplays() {
+    var select = $("s-display");
+    var wrap = $("s-display-wrap");
+    if (!select || !wrap) return;
+    var list = Array.isArray(state.displays) ? state.displays : [];
+    if (!state.display && list.length) state.display = list[0];
+    if (list.length <= 1) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    var signature = list.map(function (d, i) {
+      return d.id + ":" + displayLabel(d, i);
+    }).join("|");
+    if (select.getAttribute("data-signature") !== signature) {
+      var html = "";
+      for (var i = 0; i < list.length; i += 1) {
+        html += '<option value="' + esc(list[i].id) + '">' + esc(displayLabel(list[i], i)) + "</option>";
+      }
+      select.innerHTML = html;
+      select.setAttribute("data-signature", signature);
+    }
+    if (state.display && state.display.id) select.value = state.display.id;
+    if (state.displayBusy) select.disabled = true;
+  }
+
   function applyInfo(info) {
     state.info = info;
     state.inputUrl = info.inputUrl || "";
     state.streamUrl = info.streamUrl || "";
     state.screen = info.screen || state.screen;
+    if (!state.displayBusy) {
+      state.display = info.display || state.display;
+      state.displays = Array.isArray(info.displays) && info.displays.length
+        ? info.displays
+        : state.display
+          ? [state.display]
+          : [];
+      renderDisplays();
+    }
     $("s-peer").textContent = info.peerName || info.host || "远程设备";
     $("s-host").textContent = (info.host || "") + (info.port ? ":" + info.port : "");
     $("s-resolution").textContent = (state.screen.width || "—") + " × " + (state.screen.height || "—");
@@ -742,6 +786,34 @@
     return changeCapture(state.quality, Number(fps) || 60);
   }
 
+  async function changeDisplay(id) {
+    if (state.ended || state.displayBusy) return;
+    var select = $("s-display");
+    if (!select || !id || (state.display && state.display.id === id)) return;
+    var previous = state.display;
+    state.displayBusy = true;
+    select.disabled = true;
+    try {
+      var r = await call("remote.setDisplay", { display: id });
+      if (!r || !r.ok) throw new Error((r && r.message) || "切换显示器失败");
+      state.display = r.display || state.display;
+      if (Array.isArray(r.displays) && r.displays.length) state.displays = r.displays;
+      state.screen = r.screen || { width: state.display.w, height: state.display.h };
+      // 等新显示器的整帧 keyframe；旧屏幕的局部补丁不能画到新画布上。
+      state.hasFullFrame = false;
+      renderDisplays();
+      $("s-resolution").textContent = (state.screen.width || "—") + " × " + (state.screen.height || "—");
+      toast("已切换到 " + (state.display.name || "远端显示器"));
+    } catch (e) {
+      if (previous) state.display = previous;
+      renderDisplays();
+      toast("切换显示器失败：" + (e && e.message ? e.message : e), true);
+    } finally {
+      state.displayBusy = false;
+      select.disabled = false;
+    }
+  }
+
   async function disconnect(reason) {
     if (state.ended) {
       closeWindow();
@@ -850,6 +922,11 @@
     if ($("s-quality")) {
       $("s-quality").addEventListener("change", function () {
         void changeQuality(this.value);
+      });
+    }
+    if ($("s-display")) {
+      $("s-display").addEventListener("change", function () {
+        void changeDisplay(this.value);
       });
     }
     if ($("s-fps")) {

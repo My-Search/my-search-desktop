@@ -28,6 +28,22 @@ function codedError(code, message) {
   return err;
 }
 
+function cleanDisplays(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item) => item && typeof item === "object")
+    .map((item, index) => ({
+      id: String(item.id || `display-${index + 1}`),
+      name: String(item.name || `显示器 ${index + 1}`).slice(0, 80),
+      x: Number(item.x) || 0,
+      y: Number(item.y) || 0,
+      w: Math.max(1, Number(item.w) || 1),
+      h: Math.max(1, Number(item.h) || 1),
+      primary: item.primary === true,
+      scale: Number(item.scale) || 1,
+    }));
+}
+
 function waitConnect(socket, timeoutMs) {
   return new Promise((resolve, reject) => {
     let timer = null;
@@ -71,6 +87,7 @@ export async function connectRemote({
   quality = "hd",
   fps = 60,
   cursorOverlay = true,
+  display = "primary",
   timeoutMs = 8000,
 }) {
   const socket = connect({ host, port });
@@ -96,6 +113,7 @@ export async function connectRemote({
     quality,
     fps,
     cursorOverlay,
+    display: String(display || "primary"),
   };
   socket.write(encodeMessage(TYPE_JSON, JSON.stringify(hello), null));
 
@@ -227,6 +245,18 @@ export class RemoteSession extends EventEmitter {
     this.sessionId = ready.sessionId;
     this.peer = ready.peer || { id: "", name: "远程设备" };
     this.screen = ready.screen || { width: 0, height: 0 };
+    this.displays = cleanDisplays(ready.displays);
+    this.display = ready.display || this.displays[0] || {
+      id: "primary",
+      name: "主显示器",
+      x: 0,
+      y: 0,
+      w: this.screen.width,
+      h: this.screen.height,
+      primary: true,
+      scale: 1,
+    };
+    if (!this.displays.length) this.displays = [this.display];
     this.quality = ready.quality || { quality: "hd", label: "高清", maxW: 1600, jpegQuality: 85, fps: 60 };
     this.cursorOverlay = ready.cursorOverlay === true;
     this.frameHandler = null;
@@ -259,6 +289,15 @@ export class RemoteSession extends EventEmitter {
             if (data.ok && data.quality) this.quality = data.quality;
             this.emit("quality", data);
           }
+          if (data.t === "display") {
+            if (data.ok && data.display) {
+              this.display = data.display;
+              this.screen = data.screen || { width: data.display.w, height: data.display.h };
+            }
+            const nextDisplays = cleanDisplays(data.displays);
+            if (nextDisplays.length) this.displays = nextDisplays;
+            this.emit("display", data);
+          }
         }
       }
     } catch (e) {
@@ -278,6 +317,10 @@ export class RemoteSession extends EventEmitter {
 
   sendQuality(preset, fps) {
     return this.sendInput({ t: "quality", preset: String(preset || ""), fps: Number(fps) || 0 });
+  }
+
+  sendDisplay(id) {
+    return this.sendInput({ t: "display", id: String(id || "") });
   }
 
   close(reason = "已主动断开") {

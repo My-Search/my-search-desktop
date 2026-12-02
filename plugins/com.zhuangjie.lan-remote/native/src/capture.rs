@@ -1,8 +1,7 @@
 //! Windows 抓屏与 JPEG 编码。
 //!
-//! 首版只抓主屏（物理像素，进程已设为 Per-Monitor DPI Aware V2）。
-//! 用 GDI BitBlt + Rust 面积平均缩放：兼容性最好，也避免每帧重建 14MB 位图。
-//! DXGI Desktop Duplication / Windows Graphics Capture 放到二期。
+//! 支持选择任意物理显示器；进程已设为 Per-Monitor DPI Aware V2。
+//! WGC 负责主路径，失败时回退到 GDI（GDI 也能按显示器虚拟坐标抓取）。
 
 use rayon::prelude::*;
 use serde_json::{json, Value};
@@ -10,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::displays::DisplayInfo;
 use crate::Writer;
 
 pub const MAX_CAPTURE_EDGE: i32 = 8192;
@@ -28,6 +28,8 @@ pub struct CaptureSettings {
     pub fps: u32,
     /// true 时把系统光标绘进画面；查看器支持独立光标层时会关闭，避免双光标。
     pub cursor: bool,
+    /// 当前选择的物理显示器。
+    pub display: DisplayInfo,
 }
 
 impl Default for CaptureSettings {
@@ -37,6 +39,7 @@ impl Default for CaptureSettings {
             quality: 80,
             fps: 60,
             cursor: true,
+            display: crate::displays::primary(),
         }
     }
 }
@@ -184,6 +187,7 @@ pub fn capture_loop(
     let mut last_cursor_y: i32 = 0;
     let mut last_cursor_visible = false;
     let mut last_cursor_mode: Option<bool> = None;
+    let mut last_display: Option<DisplayInfo> = None;
     // 定时补一张整帧，供 MJPEG 回环被拦截时的兼容通道重建完整画面。
     let mut last_full = Instant::now();
 
@@ -224,7 +228,7 @@ pub fn capture_loop(
             eprintln!("[ms-remote-agent] 抓屏循环启动");
         }
 
-        let (max_w, quality, fps, cursor) = {
+        let (max_w, quality, fps, cursor, display) = {
             let s = match settings.lock() {
                 Ok(s) => s,
                 Err(_) => {
@@ -232,8 +236,19 @@ pub fn capture_loop(
                     continue;
                 }
             };
-            (s.max_w, s.quality, s.fps, s.cursor)
+            (s.max_w, s.quality, s.fps, s.cursor, s.display.clone())
         };
+
+        // 切换到另一块显示器（或显示拓扑变化）时丢弃旧 capture 上下文，
+        // 否则 WGC 会继续送上一块屏的画面、GDI 也会用错源坐标。
+        if last_display.as_ref() != Some(&display) {
+            ctx = None;
+            prev = None;
+            prev_w = 0;
+            prev_h = 0;
+            last_cursor_mode = None;
+            last_display = Some(display.clone());
+        }
 
         if let Some(c) = ctx.as_mut() {
             if last_cursor_mode != Some(cursor) {
@@ -245,7 +260,7 @@ pub fn capture_loop(
         let started = Instant::now();
         let result = match ctx.as_mut() {
             Some(c) => c.grab(max_w),
-            None => match new_capturer() {
+            None => match new_capturer(&display) {
                 Ok(mut c) => {
                     let r = c.grab(max_w);
                     ctx = Some(c);
@@ -418,15 +433,18 @@ pub fn capture_loop(
 }
 
 #[cfg(windows)]
-fn new_capturer() -> Result<Box<dyn Capturer>, String> {
-    match crate::wgc::WgcCapture::new() {
+fn new_capturer(display: &DisplayInfo) -> Result<Box<dyn Capturer>, String> {
+    match crate::wgc::WgcCapture::new(display) {
         Ok(c) => {
-            eprintln!("[ms-remote-agent] 使用 Windows Graphics Capture");
+            eprintln!(
+                "[ms-remote-agent] 使用 Windows Graphics Capture（{}x{} @ {},{})",
+                display.w, display.h, display.x, display.y
+            );
             Ok(Box::new(c))
         }
         Err(e) => {
             eprintln!("[ms-remote-agent] WGC 初始化失败，回退 GDI: {e}");
-            let c = CaptureCtx::new()?;
+            let c = CaptureCtx::new(display)?;
             Ok(Box::new(c))
         }
     }
@@ -449,22 +467,24 @@ struct CaptureCtx {
     old: windows_sys::Win32::Graphics::Gdi::HGDIOBJ,
     sw: i32,
     sh: i32,
+    src_x: i32,
+    src_y: i32,
     buf: Vec<u8>,
 }
 
 #[cfg(windows)]
 impl CaptureCtx {
-    fn new() -> Result<Self, String> {
+    fn new(display: &DisplayInfo) -> Result<Self, String> {
         use windows_sys::Win32::Graphics::Gdi::{
             CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, SelectObject,
         };
 
-        let (sw, sh) = screen_size();
+        let (sw, sh) = (display.w, display.h);
         if sw <= 0 || sh <= 0 {
-            return Err("屏幕尺寸无效".into());
+            return Err("显示器尺寸无效".into());
         }
         if sw > MAX_CAPTURE_EDGE || sh > MAX_CAPTURE_EDGE {
-            return Err(format!("主屏过大（{sw}x{sh}）"));
+            return Err(format!("显示器过大（{sw}x{sh}）"));
         }
 
         unsafe {
@@ -491,6 +511,8 @@ impl CaptureCtx {
                 old,
                 sw,
                 sh,
+                src_x: display.x,
+                src_y: display.y,
                 buf: vec![0u8; (sw as usize) * (sh as usize) * 4],
             })
         }
@@ -518,17 +540,6 @@ impl CaptureCtx {
         }
     }
 
-    fn ensure_size(&mut self) -> Result<(), String> {
-        let (sw, sh) = screen_size();
-        if sw == self.sw && sh == self.sh && !self.mem_dc.is_null() {
-            return Ok(());
-        }
-        self.release();
-        let fresh = Self::new()?;
-        *self = fresh;
-        Ok(())
-    }
-
     fn grab_frame(&mut self, max_w: u32) -> Result<(Vec<u8>, u32, u32, i32, i32, bool), String> {
         use windows_sys::Win32::Graphics::Gdi::{
             GetDIBits, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -537,8 +548,6 @@ impl CaptureCtx {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetCursorInfo, CURSORINFO, CURSOR_SHOWING,
         };
-
-        self.ensure_size()?;
 
         let sw = self.sw;
         let sh = self.sh;
@@ -561,8 +570,8 @@ impl CaptureCtx {
                 dw,
                 dh,
                 self.screen_dc,
-                0,
-                0,
+                self.src_x,
+                self.src_y,
                 sw,
                 sh,
                 SRCCOPY,
@@ -625,7 +634,10 @@ impl CaptureCtx {
             let cursor_ok = GetCursorInfo(&mut ci);
             let visible = cursor_ok != 0 && (ci.flags & CURSOR_SHOWING) != 0;
             let (cx, cy) = if visible {
-                (ci.ptScreenPos.x, ci.ptScreenPos.y)
+                (
+                    ci.ptScreenPos.x - self.src_x,
+                    ci.ptScreenPos.y - self.src_y,
+                )
             } else {
                 (0, 0)
             };

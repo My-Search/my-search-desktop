@@ -39,6 +39,7 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
 use crate::capture::{downscale_bgra_to_rgb, Capturer, Grab};
+use crate::displays::DisplayInfo;
 
 struct ScaleCtx {
     video_device: ID3D11VideoDevice,
@@ -297,17 +298,22 @@ pub struct WgcCapture {
     scale: Option<ScaleCtx>,
     scale_buf: Vec<u8>,
     scale_disabled: bool,
+    origin_x: i32,
+    origin_y: i32,
 }
 
 impl WgcCapture {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(display: &DisplayInfo) -> Result<Self, String> {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
 
-            let monitor: HMONITOR =
-                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let monitor: HMONITOR = if display.monitor == 0 {
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+            } else {
+                HMONITOR(display.monitor as *mut std::ffi::c_void)
+            };
             if monitor.is_invalid() {
-                return Err("取主显示器句柄失败".into());
+                return Err("取显示器句柄失败".into());
             }
 
             let interop: IGraphicsCaptureItemInterop =
@@ -326,7 +332,7 @@ impl WgcCapture {
             // D3D11CreateDevice(None, ...) 在装有 ToDesk/Oray/GameViewer 等
             // 虚拟显示器驱动的机器上可能选中虚拟适配器，该适配器没有
             // VideoProcessor，导致 GPU 缩放大面积回退 CPU。这里优先选择
-            // 「有输出连接到主显示器」的硬件适配器；找不到就保持默认。
+            // 「有输出连接到目标显示器」的硬件适配器；找不到就保持默认。
             let factory: IDXGIFactory1 = CreateDXGIFactory1::<IDXGIFactory1>()
                 .map_err(|e| format!("创建 DXGI 工厂失败: {e}"))?;
             let mut best_adapter: Option<IDXGIAdapter> = None;
@@ -341,7 +347,7 @@ impl WgcCapture {
                     continue;
                 };
                 let mut output_index = 0u32;
-                let mut drives_primary = false;
+                let mut drives_target = false;
                 loop {
                     let Ok(output) = adapter.EnumOutputs(output_index) else {
                         break;
@@ -349,13 +355,13 @@ impl WgcCapture {
                     output_index += 1;
                     if let Ok(output_desc) = output.GetDesc() {
                         if output_desc.Monitor == monitor {
-                            drives_primary = true;
+                            drives_target = true;
                             break;
                         }
                     }
                 }
                 let memory = desc.DedicatedVideoMemory;
-                if drives_primary && (best_adapter.is_none() || memory > best_memory) {
+                if drives_target && (best_adapter.is_none() || memory > best_memory) {
                     best_memory = memory;
                     best_adapter = Some(adapter);
                     let name = String::from_utf16_lossy(&desc.Description)
@@ -457,6 +463,8 @@ impl WgcCapture {
                 scale: None,
                 scale_buf: Vec::new(),
                 scale_disabled: false,
+                origin_x: display.x,
+                origin_y: display.y,
             })
         }
     }
@@ -530,6 +538,11 @@ impl WgcCapture {
 
         let rgb = bgra_to_rgb(&self.scale_buf, dw as usize, dh as usize);
         let (cx, cy, visible) = cursor_pos();
+        let (cx, cy) = if visible {
+            (cx - self.origin_x, cy - self.origin_y)
+        } else {
+            (0, 0)
+        };
 
         Ok(Grab {
             rgb,
@@ -657,6 +670,11 @@ impl Capturer for WgcCapture {
             };
 
             let (cx, cy, visible) = cursor_pos();
+            let (cx, cy) = if visible {
+                (cx - self.origin_x, cy - self.origin_y)
+            } else {
+                (0, 0)
+            };
 
             Ok(Some(Grab {
                 rgb,
