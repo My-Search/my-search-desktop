@@ -27,7 +27,7 @@ import {
   isValidControlCode,
   normalizeControlCode,
 } from "./codes.mjs";
-import { normalizeCaptureQuality } from "./quality.mjs";
+import { DEFAULT_CAPTURE_FPS, normalizeCaptureFps, normalizeCaptureQuality } from "./quality.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.MS_PLUGIN_DATA_DIR || join(HERE, "..", ".data");
@@ -80,6 +80,7 @@ export function defaultConfig() {
     serviceEnabled: true,
     allowControl: true,
     captureQuality: "hd",
+    captureFps: DEFAULT_CAPTURE_FPS,
     listenPort: DEFAULT_LISTEN_PORT,
     udpPort: DEFAULT_UDP_PORT,
   };
@@ -115,6 +116,7 @@ export function normalizeConfig(raw) {
     serviceEnabled: src.serviceEnabled !== false,
     allowControl: src.allowControl !== false,
     captureQuality: normalizeCaptureQuality(src.captureQuality),
+    captureFps: normalizeCaptureFps(src.captureFps),
     listenPort: normalizePort(src.listenPort, DEFAULT_LISTEN_PORT),
     udpPort: normalizePort(src.udpPort, DEFAULT_UDP_PORT),
   };

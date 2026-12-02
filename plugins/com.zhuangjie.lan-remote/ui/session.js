@@ -18,6 +18,7 @@
     streamUrl: "",
     screen: { width: 0, height: 0 },
     quality: "hd",
+    fps: 60,
     qualityBusy: false,
     keyboardNative: false,
     keyboardWanted: true,
@@ -106,7 +107,9 @@
     $("s-session-id").textContent = "SESSION " + (info.sessionId || "");
     var q = info.quality || {};
     state.quality = q.quality || "hd";
+    state.fps = Number(q.fps) || 60;
     if ($("s-quality")) $("s-quality").value = state.quality;
+    if ($("s-fps")) $("s-fps").value = String(state.fps);
   }
 
   function releaseObjectUrl() {
@@ -675,26 +678,41 @@
     btn.querySelector("use").setAttribute("href", isFull ? "#s-exit" : "#s-expand");
   }
 
-  async function changeQuality(preset) {
+  async function changeCapture(preset, fps) {
     if (state.ended || state.qualityBusy) return;
     var select = $("s-quality");
-    if (!select) return;
+    var fpsSelect = $("s-fps");
+    if (!select || !fpsSelect) return;
     var previous = state.quality;
+    var previousFps = state.fps;
     state.qualityBusy = true;
     select.disabled = true;
+    fpsSelect.disabled = true;
     try {
-      var r = await call("remote.setQuality", { quality: preset });
+      var r = await call("remote.setQuality", { quality: preset, fps: fps });
       if (!r || !r.ok) throw new Error((r && r.message) || "画质切换失败");
       state.quality = (r.quality && r.quality.quality) || preset;
+      state.fps = Number(r.quality && r.quality.fps) || fps;
       select.value = state.quality;
-      toast("画质已切换为" + ((r.quality && r.quality.label) || preset));
+      fpsSelect.value = String(state.fps);
+      toast("已切换为" + ((r.quality && r.quality.label) || preset) + " · " + state.fps + "fps");
     } catch (e) {
       select.value = previous;
+      fpsSelect.value = String(previousFps);
       toast("画质切换失败：" + (e && e.message ? e.message : e), true);
     } finally {
       state.qualityBusy = false;
       select.disabled = false;
+      fpsSelect.disabled = false;
     }
+  }
+
+  function changeQuality(preset) {
+    return changeCapture(preset, state.fps);
+  }
+
+  function changeFps(fps) {
+    return changeCapture(state.quality, Number(fps) || 60);
   }
 
   async function disconnect(reason) {
@@ -803,6 +821,11 @@
     if ($("s-quality")) {
       $("s-quality").addEventListener("change", function () {
         void changeQuality(this.value);
+      });
+    }
+    if ($("s-fps")) {
+      $("s-fps").addEventListener("change", function () {
+        void changeFps(Number(this.value));
       });
     }
     $("s-disconnect").addEventListener("click", function () { void disconnect("你已断开远控"); });

@@ -33,7 +33,7 @@ impl Default for CaptureSettings {
         Self {
             max_w: 1600,
             quality: 80,
-            fps: 45,
+            fps: 60,
         }
     }
 }

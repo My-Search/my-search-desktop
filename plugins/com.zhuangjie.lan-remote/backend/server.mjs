@@ -12,7 +12,7 @@ import {
   verifyProof,
 } from "./auth.mjs";
 import { isValidControlCode, normalizeControlCode } from "./codes.mjs";
-import { captureParams, normalizeCaptureQuality, publicQuality } from "./quality.mjs";
+import { captureParams, normalizeCaptureFps, normalizeCaptureQuality, publicQuality } from "./quality.mjs";
 import {
   MessageReader,
   TYPE_FRAME,
@@ -232,7 +232,8 @@ export class ControlServer {
       const sessionId = makeNonce(12).replace(/[^a-zA-Z0-9]/g, "").slice(0, 20);
       const screen = this.getScreen();
       const requestedQuality = normalizeCaptureQuality(hello.quality || cfg.captureQuality || "hd");
-      const qualityInfo = publicQuality(requestedQuality);
+      const requestedFps = normalizeCaptureFps(hello.fps, cfg.captureFps);
+      const qualityInfo = publicQuality(requestedQuality, requestedFps);
       const peer = {
         id: viewerId,
         name: String(hello.viewerName ?? "查看器").slice(0, 32),
@@ -247,6 +248,7 @@ export class ControlServer {
         peer: { id: cfg.deviceId, name: cfg.deviceName },
         epoch: cfg.tempEpoch,
         quality: qualityInfo,
+        fps: requestedFps,
       };
       socket.write(encodeMessage(TYPE_JSON, JSON.stringify(ready), sendState));
 
@@ -259,6 +261,7 @@ export class ControlServer {
         peer,
         sessionId,
         quality: requestedQuality,
+        fps: requestedFps,
         log: this.log,
       });
       this.active = session;
@@ -272,7 +275,7 @@ export class ControlServer {
       this.audit({ type: "in", result: "ok", host: ip, peerName: peer.name });
       this.log("info", `${peer.name} (${ip}) 已连接并认证`);
       try {
-        await this.helper.captureStart(captureParams(requestedQuality));
+        await this.helper.captureStart(captureParams(requestedQuality, requestedFps));
       } catch (e) {
         const message = `抓屏启动失败：${e?.message || e}`;
         this.log("error", message);
@@ -305,7 +308,7 @@ export class ControlServer {
 }
 
 class IncomingSession {
-  constructor({ server, socket, reader, sendState, recvKey, peer, sessionId, quality, log }) {
+  constructor({ server, socket, reader, sendState, recvKey, peer, sessionId, quality, fps, log }) {
     this.server = server;
     this.socket = socket;
     this.reader = reader;
@@ -314,6 +317,8 @@ class IncomingSession {
     this.peer = peer;
     this.sessionId = sessionId;
     this.quality = quality || "hd";
+    this.fps = normalizeCaptureFps(fps);
+    this.qualityBusy = false;
     this.log = log;
     this.closed = false;
     this.needKeyframe = false;
@@ -352,7 +357,7 @@ class IncomingSession {
             .call("input.key", { vk: Number(data.vk), down: data.down !== false }, 3000)
             .catch((e) => this.log("debug", `键盘注入失败: ${e?.message || e}`));
         } else if (data.t === "quality") {
-          void this.applyQuality(data.preset);
+          void this.applyQuality(data.preset, data.fps);
         } else if (data.t === "bye") {
           this.close("对方主动断开");
         }
@@ -372,11 +377,12 @@ class IncomingSession {
     }
   }
 
-  async applyQuality(preset) {
+  async applyQuality(preset, fps) {
     if (this.closed) return;
     const quality = normalizeCaptureQuality(preset, this.quality);
-    if (quality === this.quality) {
-      this.sendJson({ t: "quality", ok: true, quality: publicQuality(quality) });
+    const nextFps = normalizeCaptureFps(fps, this.fps);
+    if (quality === this.quality && nextFps === this.fps) {
+      this.sendJson({ t: "quality", ok: true, quality: publicQuality(quality, nextFps) });
       return;
     }
     if (this.qualityBusy) {
@@ -385,10 +391,11 @@ class IncomingSession {
     }
     this.qualityBusy = true;
     try {
-      await this.server.helper.captureStart(captureParams(quality));
+      await this.server.helper.captureStart(captureParams(quality, nextFps));
       this.quality = quality;
-      this.server.log("info", `画质切换：${publicQuality(quality).label}`);
-      this.sendJson({ t: "quality", ok: true, quality: publicQuality(quality) });
+      this.fps = nextFps;
+      this.server.log("info", `画质/帧率切换：${publicQuality(quality, nextFps).label} · ${nextFps}fps`);
+      this.sendJson({ t: "quality", ok: true, quality: publicQuality(quality, nextFps) });
       void this.server.helper.call("capture.keyframe", {}, 3000).catch(() => {});
     } catch (e) {
       this.sendJson({ t: "quality", ok: false, code: "E_HELPER", message: e?.message || "画质切换失败" });

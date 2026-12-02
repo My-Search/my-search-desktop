@@ -191,6 +191,15 @@
             </div>
           </div>
 
+          <div class="lr-mode-row">
+            <span>帧率</span>
+            <div class="lr-segmented" id="connect-fps">
+              <button type="button" data-fps="30">30</button>
+              <button type="button" data-fps="45">45</button>
+              <button type="button" data-fps="60" class="active">60</button>
+            </div>
+          </div>
+
           <label class="lr-field">
             <span id="password-label">临时密码</span>
             <div class="lr-password-line">
@@ -281,6 +290,13 @@
               <option value="fluid">流畅 · 1280 宽</option>
               <option value="hd">高清 · 1600 宽</option>
               <option value="original">原画 · 原生分辨率</option>
+            </select>
+          </label>
+          <label class="lr-field"><span>被控帧率</span>
+            <select id="set-fps">
+              <option value="30">30 帧/秒</option>
+              <option value="45">45 帧/秒</option>
+              <option value="60">60 帧/秒</option>
             </select>
           </label>
           <div class="lr-settings-actions">

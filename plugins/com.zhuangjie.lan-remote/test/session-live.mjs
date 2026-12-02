@@ -61,6 +61,8 @@ const conn = await B.call("remote.connect", {
 if (!conn.result.ok) throw new Error("连接失败: " + JSON.stringify(conn.result));
 const sessionInfo = conn.result.session;
 console.log("session", sessionInfo.streamUrl, sessionInfo.inputUrl);
+console.log("default fps", sessionInfo.quality && sessionInfo.quality.fps);
+if (!sessionInfo.quality || Number(sessionInfo.quality.fps) !== 60) throw new Error("默认帧率不是 60");
 
 await new Promise((r) => setTimeout(r, 1200));
 const frame = await B.call("remote.frame", { seq: -1 });
@@ -69,6 +71,13 @@ if (!frame.result || !frame.result.ok || !frame.result.jpeg) throw new Error("re
 const rpcInput = await B.call("remote.input", { data: { t: "mouse", action: "move", nx: 0.5, ny: 0.5 } });
 console.log("remote.input", rpcInput.result);
 if (!rpcInput.result || !rpcInput.result.ok) throw new Error("remote.input 兼容通道失败");
+
+const fps30 = await B.call("remote.setQuality", { quality: "hd", fps: 30 });
+console.log("fps30", fps30.result || fps30);
+if (!fps30.result || !fps30.result.ok || Number(fps30.result.quality.fps) !== 30) throw new Error("30fps 切换失败");
+const fps60 = await B.call("remote.setQuality", { quality: "hd", fps: 60 });
+console.log("fps60", fps60.result || fps60);
+if (!fps60.result || !fps60.result.ok || Number(fps60.result.quality.fps) !== 60) throw new Error("60fps 切换失败");
 
 const kbStart = await B.call("remote.keyboardCaptureStart", {});
 console.log("keyboardCaptureStart", kbStart.result || kbStart);

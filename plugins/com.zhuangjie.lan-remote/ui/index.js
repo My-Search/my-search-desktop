@@ -17,6 +17,7 @@
     page: "home",
     mode: "temp",
     quality: "hd",
+    fps: 60,
     busy: false,
     modal: null,
     pollTimer: null,
@@ -386,6 +387,7 @@
       $("set-udp-port").value = String(svc.udpPort || "");
       $("set-rotate").value = String(ctl.rotateMinutes || 30);
       if ($("set-quality") && st.captureQuality) $("set-quality").value = st.captureQuality.quality || "hd";
+      if ($("set-fps") && st.captureQuality) $("set-fps").value = String(st.captureQuality.fps || 60);
     }
   }
 
@@ -398,6 +400,7 @@
     $("set-udp-port").value = String(settings.udpPort || "");
     $("set-rotate").value = String(settings.rotateMinutes || 30);
     if ($("set-quality")) $("set-quality").value = settings.captureQuality || "hd";
+    if ($("set-fps")) $("set-fps").value = String(settings.captureFps || 60);
     state.settingsDirty = false;
   }
 
@@ -539,6 +542,7 @@
         authMode: state.mode,
         password: password,
         quality: state.quality,
+        fps: state.fps,
       });
       if (!r || !r.ok) {
         setConnectError(friendlyError(r && r.code, r && r.message));
@@ -565,6 +569,7 @@
       code: h.lastCode || "",
       authMode: authMode,
       quality: state.quality,
+      fps: state.fps,
       // 用户重新输入密码时不带旧 epoch：让服务端用当前临时密码验证，
       // 否则旧的 epoch 会在本地预检阶段再次被判为过期。
       passwordEpoch: password ? 0 : (h.passwordEpoch || 0),
@@ -769,6 +774,7 @@
       udpPort: Number($("set-udp-port").value),
       rotateMinutes: Number($("set-rotate").value),
       captureQuality: $("set-quality") ? $("set-quality").value : "hd",
+      captureFps: Number($("set-fps") ? $("set-fps").value : 60),
     };
     if (!body.deviceName) { toast("设备名称不能为空", true); return; }
     try {
@@ -876,13 +882,21 @@
         });
       });
     });
+    Array.prototype.forEach.call(document.querySelectorAll("#connect-fps button"), function (btn) {
+      btn.addEventListener("click", function () {
+        state.fps = Number(btn.getAttribute("data-fps")) || 60;
+        Array.prototype.forEach.call(document.querySelectorAll("#connect-fps button"), function (b) {
+          b.classList.toggle("active", b === btn);
+        });
+      });
+    });
     $("password-eye").addEventListener("click", function () {
       var input = $("connect-password");
       input.type = input.type === "password" ? "text" : "password";
     });
 
     $("settings-save").addEventListener("click", function () { void saveSettings(); });
-    ["set-name", "set-service", "set-allow", "set-listen-port", "set-udp-port", "set-rotate", "set-quality"].forEach(function (id) {
+    ["set-name", "set-service", "set-allow", "set-listen-port", "set-udp-port", "set-rotate", "set-quality", "set-fps"].forEach(function (id) {
       var el = $(id);
       if (!el) return;
       el.addEventListener("input", function () { state.settingsDirty = true; });
