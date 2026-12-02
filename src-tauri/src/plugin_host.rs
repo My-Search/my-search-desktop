@@ -3070,9 +3070,11 @@ fn kill_tree(handle: &Arc<BackendHandle>, pid: Option<u32>) {
     {
         let _ = pid;
         // 先温和，再强杀
-        libc::killpg(handle.pgid, libc::SIGTERM);
-        std::thread::sleep(Duration::from_millis(300));
-        libc::killpg(handle.pgid, libc::SIGKILL);
+        unsafe {
+            libc::killpg(handle.pgid, libc::SIGTERM);
+            std::thread::sleep(Duration::from_millis(300));
+            libc::killpg(handle.pgid, libc::SIGKILL);
+        }
     }
     if let Ok(mut guard) = handle.child.lock() {
         let _ = guard.kill();
