@@ -355,7 +355,7 @@ impl WgcCapture {
                     }
                 }
                 let memory = desc.DedicatedVideoMemory;
-                if drives_primary && memory > best_memory {
+                if drives_primary && (best_adapter.is_none() || memory > best_memory) {
                     best_memory = memory;
                     best_adapter = Some(adapter);
                     let name = String::from_utf16_lossy(&desc.Description)
