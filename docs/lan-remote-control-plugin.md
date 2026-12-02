@@ -6,7 +6,7 @@
 > 结论：**需求可实现**，但必须补齐平台当前没有的两块能力（实时屏幕采集、键鼠注入）。
 > 建议路线：**插件 + 插件自带原生辅助进程**，不改宿主 API；首版不做公网、不做跨平台、不做文件传输。
 >
-> 实现状态（2026-12-02）：v1.0.4 把会话窗口改为自行读取 MJPEG 流、只保留最新帧，并在转发链加入单帧背压，修复“画面卡住但鼠标仍能动”；临时密码展示改为连续 8 位英文数字；自动更新恢复默认 `autoUpdate: true`。v1.0.3 把默认画面提升到 1600×900 / quality 80 / 30fps，缩放改为 rayon 按行并行，并把 JPEG 编码移到独立线程与下一次取帧重叠；当前机器实测由旧版约 10–12fps 提升到约 28–30fps。前端状态轮询从 5 秒降到 12 秒并做状态差异渲染；Logo 放大到 46px（会话 40px）、去掉内层渐变底，改为白色图标。v1.0.2 修复宿主将 `detailView` HTML 插入主窗口后相对图片路径失效导致的 Logo 图裂（改为内联 SVG）；v1.0.1 修复目标机未安装 Node 时后台无法启动（后台编译为包内独立 `backend/ms-remote-backend.exe`），并修正深色主题下的白底。市场条目为 `official-plugins/com.zhuangjie.lan-remote/1.0.4`。相对本评审稿，首版实际实现为「WGC 优先 + GDI 回退」的辅助进程、控制码 + 固定/临时密码、历史 DPAPI 凭据、MJPEG + JSON-RPC 双画面通道；审批/守护条、多显示器、剪贴板、文件传输、H.264 未实现，仍属于后续范围。
+> 实现状态（2026-12-02，v1.0.5）：针对“画面严重卡顿”完成链路重构。抓屏端 WGC 直接在 GPU 侧输出 1600×900（当前机器 map 4–9ms、copy 1–5ms、CPU 缩放 4–8ms），不再每帧回读 2560×1440 整帧；编码端逐行比较上一帧，只编码变化包围盒（16px 对齐，超过 3/4 面积才发整帧），动画窗口每帧 8–16KB、静态/光标约 2–4KB，带宽从约 4.5MB/s 降到约 0.25–0.5MB/s；会话窗口由 img 改为 canvas + createImageBitmap 后台解码，按 X-LR-X/Y/W/H 增量绘制，浏览器绘制 p50/p90 约 34/41ms，实测约 28fps。v1.0.4 把会话窗口改为自行读取 MJPEG 流、只保留最新帧，并在转发链加入单帧背压，修复“画面卡住但鼠标仍能动”；临时密码展示改为连续 8 位英文数字；自动更新恢复默认 autoUpdate: true。v1.0.3 把默认画面提升到 1600×900 / quality 80 / 30fps，缩放改为 rayon 按行并行，并把 JPEG 编码移到独立线程与下一次取帧重叠；当前机器实测由旧版约 10–12fps 提升到约 28–30fps。前端状态轮询从 5 秒降到 12 秒并做状态差异渲染；Logo 放大到 46px（会话 40px）、去掉内层渐变底，改为白色图标。v1.0.2 修复宿主将 detailView HTML 插入主窗口后相对图片路径失效导致的 Logo 图裂（改为内联 SVG）；v1.0.1 修复目标机未安装 Node 时后台无法启动（后台编译为包内独立 backend/ms-remote-backend.exe），并修正深色主题下的白底。市场条目为 official-plugins/com.zhuangjie.lan-remote/1.0.5。相对本评审稿，首版实际实现为「WGC 优先 + GDI 回退」的辅助进程、控制码 + 固定/临时密码、历史 DPAPI 凭据、MJPEG + JSON-RPC 双画面通道；审批/守护条、多显示器、剪贴板、文件传输、H.264 未实现，仍属于后续范围。
 
 ---
 
@@ -16,7 +16,7 @@
 
 | 需求 | 能否实现 | 实现方式 | 备注 |
 |---|---|---|---|
-| 看对方桌面 | ✅ | 辅助进程 GDI/DXGI 采集 → JPEG/MJPEG | 首版 GDI，DXGI 第二阶段 |
+| 看对方桌面 | ✅ | 辅助进程 WGC/GDI 采集 → JPEG/MJPEG | 当前 WGC 优先，GDI 回退 |
 | 控制鼠标键盘 | ✅ | 辅助进程 `SendInput` | UAC 安全桌面 / 锁屏除外 |
 | 控制码 + 密码 | ✅ | 9 位控制码 + 固定密码 + 临时密码 | 自研认证，不依赖外网 |
 | 固定密码 | ✅ | 本机设置，DPAPI 保护派生密钥 | 可关闭，默认与临时密码并存 |
@@ -137,7 +137,7 @@ A 只作为 M0 的对照实验；C 等产品化后再评估；D 不采用。
 │    ├─ UDP 发现（45930） + TCP 控制服务（45931） + 认证/加密/历史/审计       │
 │    └─ stdio / 命名管道                                                     │
 │        ▼                                                                   │
-│  [ms-remote-agent.exe]  GDI/DXGI 采集 + JPEG 编码 + SendInput + DPAPI 保管  │
+│  [ms-remote-agent.exe]  WGC/GDI 采集 + JPEG 增量编码 + SendInput + DPAPI 保管│
 │                                                                            │
 └────────────────────────────────────────────────────────────────────────────┘
                                    ▲
@@ -145,7 +145,7 @@ A 只作为 M0 的对照实验；C 等产品化后再评估；D 不采用。
                                    ▼
 ┌───────────────────────────── 控制端（A 机器） ─────────────────────────────┐
 │  [主面板 index.html] 历史 / 在线状态 / 添加设备 / 设置                      │
-│  [会话窗 session.html]  <img> MJPEG + 键鼠事件 + 工具栏                    │
+│  [会话窗 session.html]  <canvas> MJPEG + 键鼠事件 + 工具栏                 │
 │        │ ms.backend.call / 本机 HTTP 127.0.0.1:<随机端口>                  │
 │        ▼                                                                   │
 │  [插件后台 node backend/index.mjs]                                         │
@@ -414,29 +414,28 @@ Viewer（控制端）                                Agent（被控端）
 
 **采集（辅助进程）**
 
-- 首版：GDI `BitBlt` 选中显示器/虚拟桌面，`DwmFlush` 后抓取，避免旧帧；不抓光标（光标单独传）。
-- 第二阶段：DXGI Desktop Duplication，拿脏矩形，只编码变化区域；支持独占全屏游戏。
-- 多屏：`displays.list` 返回每屏 `{id, x, y, w, h, scale, primary}`；默认主屏，可选“全部屏幕”。
-- 4K：当前默认缩到 1600×900 / quality 80 / 30fps 发送；需要更清晰时可把 `maxW` 调到 1920（实测约 25fps）；保持宽高比。
+- 当前实现（v1.0.5）用 Windows Graphics Capture 的 `CreateFreeThreaded` 帧池，尺寸直接传目标 `1600×900`（或 `min(1600, 屏幕宽)` 等比高度）；WGC 在 GPU 侧完成缩放，抓屏只映射目标尺寸缓冲，不再每帧回读 2560×1440 整帧。当前机器实测 `map 4–9ms`、`copy 1–5ms`、CPU 缩放 `4–8ms`。
+- WGC 不可用时回退 GDI `BitBlt`。D3D11 VideoProcessor 路径保留为后备，但当前机器返回 `0x80004002`，会自动禁用并回退 CPU 缩放。
+- 多屏：`displays.list` 返回每屏 `{id, x, y, w, h, scale, primary}`；默认主屏，可选“全部屏幕”。4K 屏默认缩到 1600×900 / quality 80 / 30fps 发送；需要更清晰时可把 `maxW` 调到 1920。
 
 **编码**
 
-- 首版：JPEG（Rust `jpeg-encoder` 或 `image` 的 jpeg feature），quality 55–70；720p 单帧约 40–80 KB。
-- 不做 H.264：专利/授权复杂，Media Foundation 硬编码跨机器兼容性要验证；MJPEG 在 LAN 足够。
-- 变化检测：对帧做 xxHash/像素采样，静止画面直接不发（或 2 s 发一次保活）。
+- JPEG quality 80。每帧与上一帧逐行比较 RGB（`abs_diff > 1`），得到变化包围盒并按 16px 对齐（JPEG 4:2:0 MCU）；变化面积超过整帧 3/4 时发整帧，否则只裁剪并编码变化区域。
+- 每 2 秒或每 30 帧补一张整帧 keyframe，供兼容通道重建。动画窗口实测每帧 8–16KB，静态/光标移动约 2–4KB；整帧约 95–200KB，取决于桌面复杂度，仅在滚动、切屏等大面积变化时发送。
+- 不做 H.264：专利/授权复杂，Media Foundation 硬编码跨机器兼容性要验证；当前 JPEG 增量在 LAN 已足够。
 
 **传输**
 
-- TCP 单连接多路复用：控制消息（JSON）+ 视频帧（二进制），统一 `[type u8][flags u8][seq u32][len u32]` 分帧，再 AES-GCM 加密。
-- 背压：发送队列只保留最新 2 帧；旧帧丢弃（“最新帧优先”），保证低延迟而不是补帧。
-- 自适应：控制端回传 `QUALITY {fps, q, maxW}`；被控端根据编码耗时与队列长度，把 fps/quality 降档；稳定 10 s 后回升。
+- TCP 单连接多路复用：JSON 控制消息 + 画面二进制，统一 `[body_len u32][type u8][flags u8][payload]`，认证后 AES-256-GCM 加密。画面 payload 为 41 字节帧头 + JPEG：`seq u32 | ts u64 | w u32 | h u32 | cx i32 | cy i32 | visible u8 | x u32 | y u32 | jpeg_len u32`，`x/y` 是变化区域在整帧中的偏移。
+- 背压：每个 MJPEG 客户端最多排队一帧，上一帧写完后只补最新帧；旧帧丢弃，保证低延迟而不是补帧。
+- MJPEG part 头携带 `X-LR-X`、`X-LR-Y`、`X-LR-W`、`X-LR-H`，供会话窗按变化区域增量绘制。
 
 **渲染（会话窗）**
 
-- 首版用 MJPEG：`<img src="http://127.0.0.1:<port>/stream?token=…">`，由控制端 Node 把解密后的 JPEG 直接写进 `multipart/x-mixed-replace` 响应。
-- 备选：`<canvas>` + `createImageBitmap` 解码；如果 MJPEG 在 WebView2 的 sandbox iframe 中受限（M0 验证），退回 canvas/JSON-RPC。
-- 画面 `object-fit: contain`，黑边；坐标换算按实际显示区域与缩放比计算，不按窗口尺寸。
-- 光标：默认本地 CSS 光标叠加（位置由 60 Hz 的 `CURSOR` 消息驱动），画面帧不含光标；第二阶段传光标位图（32×32 ARGB），支持 I 形/手形。
+- v1.0.5 用 `<canvas>` + `createImageBitmap(blob, { imageOrientation: "none", premultiplyAlpha: "none" })` 在后台线程解码，再 `drawImage` 到 canvas；`pendingFrame` 只保留最新一帧，绘制串行。
+- 按帧头 `x/y` 只画变化区域；每 2 秒整帧 keyframe 用于校正。MJPEG 不可达时走 JSON-RPC 兼容画面通道，用整帧重建。
+- canvas 通过 CSS `max-width/max-height: 100%; width/height: auto` 适配窗口，保持宽高比；坐标换算按 canvas 实际内容区域与缩放比计算，不按窗口尺寸。
+- 光标随 WGC 帧一起捕获；本地同时保留 CSS 光标反馈。
 
 ### 7.2 输入注入
 

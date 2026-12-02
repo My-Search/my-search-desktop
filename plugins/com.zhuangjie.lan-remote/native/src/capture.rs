@@ -39,14 +39,17 @@ pub struct Frame {
     pub cursor_x: i32,
     pub cursor_y: i32,
     pub cursor_visible: bool,
+    /// 本帧 JPEG 在完整画面中的左上角；非零表示只发送变化区域。
+    pub x: u32,
+    pub y: u32,
     pub jpeg: Vec<u8>,
 }
 
 impl Frame {
-    /// 帧头 33 字节：
-    /// seq u32 | ts u64 | w u32 | h u32 | cx i32 | cy i32 | visible u8 | jpeg_len u32
+    /// 帧头 41 字节：
+    /// seq u32 | ts u64 | w u32 | h u32 | cx i32 | cy i32 | visible u8 | x u32 | y u32 | jpeg_len u32
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(33 + self.jpeg.len());
+        let mut out = Vec::with_capacity(41 + self.jpeg.len());
         out.extend_from_slice(&self.seq.to_le_bytes());
         out.extend_from_slice(&self.ts.to_le_bytes());
         out.extend_from_slice(&self.w.to_le_bytes());
@@ -54,6 +57,8 @@ impl Frame {
         out.extend_from_slice(&self.cursor_x.to_le_bytes());
         out.extend_from_slice(&self.cursor_y.to_le_bytes());
         out.push(if self.cursor_visible { 1 } else { 0 });
+        out.extend_from_slice(&self.x.to_le_bytes());
+        out.extend_from_slice(&self.y.to_le_bytes());
         out.extend_from_slice(&(self.jpeg.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.jpeg);
         out
@@ -63,9 +68,16 @@ impl Frame {
 pub struct EncodeJob {
     pub seq: u32,
     pub ts: u64,
-    pub rgb: Vec<u8>,
+    pub rgb: Arc<Vec<u8>>,
+    /// 完整画面尺寸。
     pub w: u32,
     pub h: u32,
+    /// 本帧 JPEG 尺寸；变化区域帧小于完整画面。
+    pub enc_w: u32,
+    pub enc_h: u32,
+    /// 本帧 JPEG 左上角；x/y 非零表示变化区域。
+    pub x: u32,
+    pub y: u32,
     pub quality: u8,
     pub cursor_x: i32,
     pub cursor_y: i32,
@@ -151,6 +163,17 @@ pub fn capture_loop(
     let mut last_error: Option<Instant> = None;
     let mut was_running = false;
     let mut ctx: Option<Box<dyn Capturer>> = None;
+    // 只编码变化区域：桌面大部分时间只有光标/局部刷新，整帧 1600×900 JPEG
+    // 会把 30fps 推到 40Mbps 以上；变化区域通常只有几十 KB。
+    let mut prev: Option<Arc<Vec<u8>>> = None;
+    let mut prev_w: u32 = 0;
+    let mut prev_h: u32 = 0;
+    let mut last_cursor_x: i32 = 0;
+    let mut last_cursor_y: i32 = 0;
+    let mut last_cursor_visible = false;
+    // 定时补一张整帧，供 MJPEG 回环被拦截时的兼容通道重建完整画面。
+    let mut last_full = Instant::now();
+    let mut since_key: u32 = 999;
 
     // JPEG 编码独立线程：抓屏线程只负责取帧/缩放，编码与下一次取帧重叠。
     // 队列长度 1，编码跟不上时丢弃新帧而不是无限积压，保证低延迟。
@@ -159,15 +182,17 @@ pub fn capture_loop(
     std::thread::spawn(move || {
         while let Ok(job) = job_rx.recv() {
             let t_enc = Instant::now();
-            match encode_jpeg(&job.rgb, job.w, job.h, job.quality) {
+            match encode_jpeg(&job.rgb, job.enc_w, job.enc_h, job.quality) {
                 Ok(jpeg) => {
                     let enc_ms = t_enc.elapsed().as_millis();
                     if job.seq % 20 == 1 {
                         eprintln!(
-                            "[ms-remote-agent] 编码帧 {} {}x{} {}KB enc={enc_ms}ms",
+                            "[ms-remote-agent] 编码帧 {} {}x{} @{},{} {}KB enc={enc_ms}ms",
                             job.seq,
-                            job.w,
-                            job.h,
+                            job.enc_w,
+                            job.enc_h,
+                            job.x,
+                            job.y,
                             jpeg.len() / 1024
                         );
                     }
@@ -179,6 +204,8 @@ pub fn capture_loop(
                         cursor_x: job.cursor_x,
                         cursor_y: job.cursor_y,
                         cursor_visible: job.cursor_visible,
+                        x: job.x,
+                        y: job.y,
                         jpeg,
                     });
                 }
@@ -237,30 +264,128 @@ pub fn capture_loop(
                     cursor_y,
                     cursor_visible,
                 } = g;
-                let job = EncodeJob {
-                    seq,
-                    ts,
-                    rgb,
-                    w,
-                    h,
-                    quality,
-                    cursor_x,
-                    cursor_y,
-                    cursor_visible,
-                };
-                match job_tx.try_send(job) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        // 编码线程还在处理上一帧，丢掉这一帧，避免延迟越积越大。
+                last_cursor_x = cursor_x;
+                last_cursor_y = cursor_y;
+                last_cursor_visible = cursor_visible;
+
+                let current = Arc::new(rgb);
+                let area = (w as usize) * (h as usize);
+                let force_key = prev.is_none()
+                    || prev_w != w
+                    || prev_h != h
+                    || since_key >= 30
+                    || last_full.elapsed() >= Duration::from_secs(2);
+                let rect = if force_key {
+                    Some((0u32, 0u32, w, h))
+                } else {
+                    match changed_rect(prev.as_ref().unwrap(), &current, w as usize, h as usize) {
+                        None => {
+                            // 桌面完全静止时 WGC 可能长期没有新帧；仍需按
+                            // 固定间隔补整帧，否则中途接入的查看器只能拿到
+                            // 一张局部补丁，兼容通道也无法重建画面。
+                            if last_full.elapsed() >= Duration::from_secs(2) {
+                                Some((0u32, 0u32, w, h))
+                            } else {
+                                None
+                            }
+                        }
+                        Some((x, y, cw, ch)) => {
+                            // 稀疏的大范围变化（拖动窗口、滚动）仍值得整帧发送：
+                            // 多个小区域拼成一张大 JPEG 往往比整帧还大。
+                            if (cw as usize) * (ch as usize) > area * 3 / 4 {
+                                Some((0u32, 0u32, w, h))
+                            } else {
+                                Some((x, y, cw, ch))
+                            }
+                        }
                     }
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                };
+
+                if let Some((x, y, cw, ch)) = rect {
+                    let pixels = if x == 0 && y == 0 && cw == w && ch == h {
+                        current.clone()
+                    } else {
+                        Arc::new(crop_rgb(&current, w as usize, x as usize, y as usize, cw as usize, ch as usize))
+                    };
+                    let job = EncodeJob {
+                        seq,
+                        ts,
+                        rgb: pixels,
+                        w,
+                        h,
+                        enc_w: cw,
+                        enc_h: ch,
+                        x,
+                        y,
+                        quality,
+                        cursor_x,
+                        cursor_y,
+                        cursor_visible,
+                    };
+                    match job_tx.try_send(job) {
+                        Ok(()) => {
+                            prev = Some(current);
+                            prev_w = w;
+                            prev_h = h;
+                            if x == 0 && y == 0 && cw == w && ch == h {
+                                last_full = Instant::now();
+                                since_key = 0;
+                            } else {
+                                since_key = since_key.saturating_add(1);
+                            }
+                        }
+                        Err(mpsc::TrySendError::Full(_)) => {
+                            // 编码线程还在处理上一帧，丢掉这一帧，避免延迟越积越大。
+                            // prev 保持旧值，下一次会把这次漏掉的变化一起算进去。
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => break,
+                    }
+                } else {
+                    // 画面没有变化：不编码、不发送，prev 与 current 相同。
+                    prev = Some(current);
+                    prev_w = w;
+                    prev_h = h;
+                    since_key = since_key.saturating_add(1);
                 }
+
                 if seq % 40 == 1 {
                     eprintln!("[ms-remote-agent] 采集帧 {seq} {w}x{h}");
                 }
             }
             Ok(None) => {
-                // WGC 暂时没有新帧（画面未变化），短暂让出 CPU。
+                // WGC 暂时没有新帧（画面未变化）。每 2 秒用上一帧补一张整帧，
+                // 保证新接入的查看器和兼容通道随时能拿到完整底图。
+                if let Some(pixels) = prev.as_ref() {
+                    if prev_w > 0
+                        && prev_h > 0
+                        && last_full.elapsed() >= Duration::from_secs(2)
+                    {
+                        seq = seq.wrapping_add(1);
+                        let ts = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let job = EncodeJob {
+                            seq,
+                            ts,
+                            rgb: pixels.clone(),
+                            w: prev_w,
+                            h: prev_h,
+                            enc_w: prev_w,
+                            enc_h: prev_h,
+                            x: 0,
+                            y: 0,
+                            quality,
+                            cursor_x: last_cursor_x,
+                            cursor_y: last_cursor_y,
+                            cursor_visible: last_cursor_visible,
+                        };
+                        if job_tx.try_send(job).is_ok() {
+                            last_full = Instant::now();
+                            since_key = 0;
+                        }
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
@@ -524,6 +649,86 @@ impl Capturer for CaptureCtx {
             })
         })
     }
+}
+
+/// 返回变化像素的包围盒。逐行并行扫描，1600×900 约 1~2ms。
+fn changed_rect(prev: &[u8], cur: &[u8], w: usize, h: usize) -> Option<(u32, u32, u32, u32)> {
+    let rows: Vec<Option<(usize, usize)>> = (0..h)
+        .into_par_iter()
+        .map(|y| {
+            let base = y * w * 3;
+            let mut min_x = w;
+            let mut max_x = 0usize;
+            let mut changed = false;
+            for x in 0..w {
+                let i = base + x * 3;
+                if prev[i].abs_diff(cur[i]) > 1
+                    || prev[i + 1].abs_diff(cur[i + 1]) > 1
+                    || prev[i + 2].abs_diff(cur[i + 2]) > 1
+                {
+                    changed = true;
+                    if x < min_x {
+                        min_x = x;
+                    }
+                    max_x = x;
+                }
+            }
+            if !changed {
+                None
+            } else {
+                Some((min_x, max_x))
+            }
+        })
+        .collect();
+
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    let mut min_y = h;
+    let mut max_y = 0usize;
+    for (y, row) in rows.iter().enumerate() {
+        if let Some((x0, x1)) = row {
+            if *x0 < min_x {
+                min_x = *x0;
+            }
+            if *x1 > max_x {
+                max_x = *x1;
+            }
+            if y < min_y {
+                min_y = y;
+            }
+            max_y = y;
+        }
+    }
+    if min_x == w {
+        return None;
+    }
+    // JPEG 4:2:0 的 MCU 是 16×16；把变化区域对齐到 16 像素，避免拼回整帧时出现块边界。
+    let x0 = (min_x / 16) * 16;
+    let y0 = (min_y / 16) * 16;
+    let x1 = (((max_x + 16) / 16) * 16).min(w);
+    let y1 = (((max_y + 16) / 16) * 16).min(h);
+    Some((
+        x0 as u32,
+        y0 as u32,
+        (x1 - x0) as u32,
+        (y1 - y0) as u32,
+    ))
+}
+
+fn crop_rgb(src: &[u8], w: usize, x: usize, y: usize, cw: usize, ch: usize) -> Vec<u8> {
+    let mut out = vec![0u8; cw * ch * 3];
+    for row in 0..ch {
+        let src_off = (y + row) * w * 3 + x * 3;
+        let dst_off = row * cw * 3;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr().add(src_off),
+                out.as_mut_ptr().add(dst_off),
+                cw * 3,
+            );
+        }
+    }
+    out
 }
 
 /// BGRA 面积平均缩放到 RGB。2560x1440 -> 1280x720 时每像素只采样 4 个点，

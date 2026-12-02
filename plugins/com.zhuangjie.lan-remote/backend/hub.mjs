@@ -60,8 +60,14 @@ export class SessionHub {
   }
 
   setFrame(frame) {
-    this.frame = frame.jpeg;
-    this.frameSeq += 1;
+    this.frame = {
+      jpeg: frame.jpeg,
+      x: frame.x || 0,
+      y: frame.y || 0,
+      width: frame.width,
+      height: frame.height,
+    };
+    this.frameSeq = frame.seq;
     this.width = frame.width;
     this.height = frame.height;
     this.lastFrameAt = Date.now();
@@ -77,9 +83,12 @@ export class SessionHub {
     if (!this.frame || res._lrWriting || res.writableEnded) return;
     var seq = this.frameSeq;
     if (res._lrSentSeq === seq) return;
-    var jpeg = this.frame;
+    var f = this.frame;
+    var jpeg = f.jpeg;
     var head = Buffer.from(
-      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`,
+      `--frame\r\nContent-Type: image/jpeg\r\n` +
+        `X-LR-X: ${f.x}\r\nX-LR-Y: ${f.y}\r\nX-LR-W: ${f.width}\r\nX-LR-H: ${f.height}\r\n` +
+        `Content-Length: ${jpeg.length}\r\n\r\n`,
       "utf8"
     );
     res._lrWriting = true;
@@ -97,10 +106,12 @@ export class SessionHub {
     if (!this.frame) return null;
     return {
       seq: this.frameSeq,
-      width: this.width,
-      height: this.height,
+      x: this.frame.x,
+      y: this.frame.y,
+      width: this.frame.width,
+      height: this.frame.height,
       at: this.lastFrameAt,
-      jpeg: this.frame,
+      jpeg: this.frame.jpeg,
     };
   }
 

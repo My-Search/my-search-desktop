@@ -20,7 +20,7 @@ var ms = {
       if (method === "remote.sessionInfo") return Promise.resolve({
         ok: true, sessionId: "demo-session-001", peerName: "工作室台式机",
         host: "192.168.1.8", port: 45931, screen: { width: 1280, height: 720 },
-        streamUrl: "/frame.jpg", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
+        streamUrl: "/stream", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
       });
       return Promise.resolve({ ok: true });
     },
@@ -46,6 +46,14 @@ const server = createServer(async (req, res) => {
     if (u === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(html); return; }
     if (u === "/harness.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); res.end(harness); return; }
     if (u === "/ui/session.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); res.end(sessionJs); return; }
+    if (u === "/stream") {
+      res.writeHead(200, { "Content-Type": "multipart/x-mixed-replace; boundary=frame", "Cache-Control": "no-store" });
+      res.write(`--frame\r\nContent-Type: image/jpeg\r\nX-LR-X: 0\r\nX-LR-Y: 0\r\nX-LR-W: 1280\r\nX-LR-H: 720\r\nContent-Length: ${frame.length}\r\n\r\n`);
+      res.write(frame);
+      res.write("\r\n");
+      setTimeout(() => { try { res.end(); } catch { /* ignore */ } }, 2000);
+      return;
+    }
     if (u === "/frame.jpg") { res.writeHead(200, { "Content-Type": "image/jpeg" }); res.end(frame); return; }
     if (u === "/input" || u === "/state") { res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"ok":true}'); return; }
     res.writeHead(404).end("not found");

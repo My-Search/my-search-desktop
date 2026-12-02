@@ -93,7 +93,7 @@ export class Helper extends EventEmitter {
           this.emit("event", msg);
         }
       } else if (type === 2) {
-        if (payload.length < 33) continue;
+        if (payload.length < 41) continue;
         const seq = payload.readUInt32LE(0);
         const ts = Number(payload.readBigUInt64LE(4));
         const width = payload.readUInt32LE(12);
@@ -101,8 +101,10 @@ export class Helper extends EventEmitter {
         const cursorX = payload.readInt32LE(20);
         const cursorY = payload.readInt32LE(24);
         const visible = payload[28] === 1;
-        const len = payload.readUInt32LE(29);
-        if (len > payload.length - 33) continue;
+        const x = payload.readUInt32LE(29);
+        const y = payload.readUInt32LE(33);
+        const len = payload.readUInt32LE(37);
+        if (len > payload.length - 41) continue;
         this.emit("frame", {
           seq,
           ts,
@@ -111,7 +113,9 @@ export class Helper extends EventEmitter {
           cursorX,
           cursorY,
           cursorVisible: visible,
-          jpeg: payload.subarray(33, 33 + len),
+          x,
+          y,
+          jpeg: payload.subarray(41, 41 + len),
         });
       }
     }

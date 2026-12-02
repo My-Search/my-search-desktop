@@ -344,7 +344,7 @@ class IncomingSession {
     if (this.closed) return;
     // 查看器网络/解码慢时不要把旧帧堆在 socket 里；最多保留约 1 帧，等缓冲排空后下一帧自动接上。
     if (this.socket.writableLength > 256 * 1024) return;
-    const payload = Buffer.alloc(33 + frame.jpeg.length);
+    const payload = Buffer.alloc(41 + frame.jpeg.length);
     payload.writeUInt32LE(frame.seq, 0);
     payload.writeBigUInt64LE(BigInt(frame.ts), 4);
     payload.writeUInt32LE(frame.width, 12);
@@ -352,8 +352,10 @@ class IncomingSession {
     payload.writeInt32LE(frame.cursorX, 20);
     payload.writeInt32LE(frame.cursorY, 24);
     payload[28] = frame.cursorVisible ? 1 : 0;
-    payload.writeUInt32LE(frame.jpeg.length, 29);
-    frame.jpeg.copy(payload, 33);
+    payload.writeUInt32LE(frame.x || 0, 29);
+    payload.writeUInt32LE(frame.y || 0, 33);
+    payload.writeUInt32LE(frame.jpeg.length, 37);
+    frame.jpeg.copy(payload, 41);
     try {
       this.socket.write(encodeMessage(TYPE_FRAME, payload, this.sendState));
     } catch {

@@ -1,7 +1,7 @@
 /**
  * TCP 消息帧：
  *   [u32 body_len][u8 type][u8 flags][payload]
- *     type 1 = JSON，type 2 = 画面（33B 帧头 + JPEG）
+ *     type 1 = JSON，type 2 = 画面（41B 帧头 + JPEG，支持变化区域）
  *     flags & 1 = payload 已加密：12B nonce + AES-256-GCM 密文 + 16B tag
  *
  * 握手阶段 flags=0；认证完成后所有消息 flags=1。AAD 绑定消息类型，防止把
@@ -157,11 +157,11 @@ export function parseJsonMessage(msg, state) {
   }
 }
 
-/** 33B 画面帧头 + JPEG */
+/** 41B 画面帧头 + JPEG（x/y 非零表示只发送了变化区域） */
 export function parseFrameMessage(msg, state) {
   if (msg.type !== TYPE_FRAME) throw new Error("期望画面消息");
   const payload = decodePayload(msg.type, msg.flags, msg.payload, state);
-  if (payload.length < 33) throw new Error("画面帧过短");
+  if (payload.length < 41) throw new Error("画面帧过短");
   const seq = payload.readUInt32LE(0);
   const ts = Number(payload.readBigUInt64LE(4));
   const width = payload.readUInt32LE(12);
@@ -169,8 +169,10 @@ export function parseFrameMessage(msg, state) {
   const cursorX = payload.readInt32LE(20);
   const cursorY = payload.readInt32LE(24);
   const cursorVisible = payload[28] === 1;
-  const jpegLen = payload.readUInt32LE(29);
-  if (jpegLen > payload.length - 33) throw new Error("画面帧 JPEG 长度异常");
+  const x = payload.readUInt32LE(29);
+  const y = payload.readUInt32LE(33);
+  const jpegLen = payload.readUInt32LE(37);
+  if (jpegLen > payload.length - 41) throw new Error("画面帧 JPEG 长度异常");
   return {
     seq,
     ts,
@@ -179,6 +181,8 @@ export function parseFrameMessage(msg, state) {
     cursorX,
     cursorY,
     cursorVisible,
-    jpeg: payload.subarray(33, 33 + jpegLen),
+    x,
+    y,
+    jpeg: payload.subarray(41, 41 + jpegLen),
   };
 }

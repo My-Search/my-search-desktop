@@ -106,7 +106,18 @@ function makeHtml(info, frameResult) {
 <script>${makeHarness(info, frameResult)}</script></body></html>`;
 }
 const html = makeHtml(sessionInfo, frame.result);
-const fallbackHtml = makeHtml(fallbackInfo, frame.result);
+// 兼容通道夹具用一张完整 1280×720 帧，避免静态桌面下恰好取到局部补丁，
+// 让测试依赖后台时序。MJPEG 与 remote.frame 的输出已在上面单独校验。
+const fixtureJpeg = (await readFile(path.join(root, "test/helper-frame.jpg"))).toString("base64");
+const fallbackHtml = makeHtml(fallbackInfo, {
+  ok: true,
+  seq: 1,
+  x: 0,
+  y: 0,
+  width: 1280,
+  height: 720,
+  jpeg: fixtureJpeg,
+});
 
 const server = createServer(async (req, res) => {
   try {
@@ -178,8 +189,8 @@ async function waitFor(expr, timeout = 6000) {
 await S("Page.navigate", { url: base + "/" }, sessionId);
 await waitFor("window.__ready === true");
 await waitFor("document.getElementById('s-overlay').hidden === true", 8000);
-const natural = await ev("document.getElementById('s-stream').naturalWidth");
-console.log("naturalWidth", natural);
+const natural = await ev("document.getElementById('s-stream').width");
+console.log("frameWidth", natural);
 if (!natural) throw new Error("MJPEG 未渲染");
 const input = await ev(`(async function(){
   var r = await fetch(window.__info.inputUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: "mouse", action: "move", nx: 0.4, ny: 0.4 }) });
@@ -218,7 +229,7 @@ try {
     title: document.getElementById('s-overlay-title').textContent,
     desc: document.getElementById('s-overlay-desc').textContent,
     state: document.getElementById('s-state').textContent,
-    src: document.getElementById('s-stream').src.slice(0, 80),
+    width: document.getElementById('s-stream').width,
     loading: document.getElementById('s-spinner').hidden,
     retry: document.getElementById('s-retry').hidden,
     frame: window.__frame ? { ok: window.__frame.ok, seq: window.__frame.seq, jpeg: (window.__frame.jpeg || '').length } : null
@@ -226,10 +237,10 @@ try {
   console.log("fallback debug", dbg);
   throw e;
 }
-const fallbackSrc = await evFallback("document.getElementById('s-stream').src.slice(0, 30)");
-const fallbackWidth = await evFallback("document.getElementById('s-stream').naturalWidth");
-console.log("fallback", fallbackSrc, fallbackWidth);
-if (!String(fallbackSrc).startsWith("data:image/jpeg;base64,")) throw new Error("未切换到兼容画面通道");
+const fallbackState = await evFallback("document.getElementById('s-state').textContent");
+const fallbackWidth = await evFallback("document.getElementById('s-stream').width");
+console.log("fallback", fallbackState, fallbackWidth);
+if (!String(fallbackState).includes("兼容画面")) throw new Error("未切换到兼容画面通道");
 if (!fallbackWidth) throw new Error("兼容画面未渲染");
 console.log("errors", errors);
 if (errors.length) throw new Error("页面异常: " + errors.join(" | "));

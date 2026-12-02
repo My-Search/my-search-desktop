@@ -26,9 +26,11 @@ child.stdout.on("data", (chunk) => {
       const seq = body.readUInt32LE(1);
       const w = body.readUInt32LE(13);
       const h = body.readUInt32LE(17);
-      const len = body.readUInt32LE(30);
+      const x = body.readUInt32LE(30);
+      const y = body.readUInt32LE(34);
+      const len = body.readUInt32LE(38);
       frames++;
-      console.log(`frame ${seq} ${w}x${h} ${len}B dt=${Date.now() - t0}ms`);
+      console.log(`frame ${seq} ${w}x${h} @${x},${y} ${len}B dt=${Date.now() - t0}ms`);
       if (frames >= limit) {
         child.stdin.write(JSON.stringify({ id: 4, cmd: "capture.stop" }) + "\n");
         setTimeout(() => child.stdin.write(JSON.stringify({ id: 5, cmd: "shutdown" }) + "\n"), 200);

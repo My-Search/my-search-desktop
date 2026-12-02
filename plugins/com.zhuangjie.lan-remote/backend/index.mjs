@@ -35,7 +35,7 @@ import { Helper } from "./helper.mjs";
 import { SessionHub } from "./hub.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.4";
+const PLUGIN_VERSION = "1.0.5";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -675,6 +675,8 @@ async function handle(id, method, params) {
       result(id, {
         ok: true,
         seq: frame.seq,
+        x: frame.x || 0,
+        y: frame.y || 0,
         width: frame.width,
         height: frame.height,
         jpeg: frame.jpeg.toString("base64"),

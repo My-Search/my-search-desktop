@@ -36,6 +36,10 @@
     streamToken: 0,
     painting: false,
     pendingFrame: null,
+    frameWidth: 0,
+    frameHeight: 0,
+    hasFullFrame: false,
+    ctx: null,
     objectUrl: "",
     pressed: Object.create(null),
     offs: [],
@@ -103,14 +107,13 @@
   }
 
   /**
-   * 不再让 <img> 直接吃 multipart/x-mixed-replace：WebView 在链路抖动或解码跟不上时
-   * 会把 MJPEG 帧积在内部队列里，表现为画面卡住但键鼠仍能操作。
-   * 这里自己读 fetch 流，只保留“最新一帧”，上一帧解码完再画下一帧，队列永远最多 1 帧。
+   * 自行读取 MJPEG 流，只保留最新一帧；用 createImageBitmap 在后台线程解码，
+   * 再画到 canvas，避免 <img> 每帧重建对象 URL、在主线程解码造成输入/画面抖动。
    */
-  function paintFrame(bytes, token) {
+  function paintFrame(bytes, token, meta) {
     if (state.ended || token !== state.streamToken) return;
     if (state.painting) {
-      state.pendingFrame = bytes; // 覆盖旧帧，只保留最新
+      state.pendingFrame = { bytes: bytes, meta: meta }; // 覆盖旧帧，只保留最新
       return;
     }
     state.painting = true;
@@ -122,31 +125,58 @@
       onStreamError();
       return;
     }
-    var url = URL.createObjectURL(blob);
-    var finished = false;
-    var img = $("s-stream");
-    var done = function (ok) {
-      if (finished) return;
-      finished = true;
-      try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
-      if (state.objectUrl === url) state.objectUrl = "";
-      state.painting = false;
-      if (token !== state.streamToken) return;
-      if (!ok) {
-        onStreamError();
-        return;
-      }
-      if (state.pendingFrame) {
-        var next = state.pendingFrame;
+    createImageBitmap(blob, { imageOrientation: "none", premultiplyAlpha: "none" })
+      .then(function (bitmap) {
+        if (state.ended || token !== state.streamToken) {
+          bitmap.close();
+          state.painting = false;
+          return;
+        }
+        var canvas = $("s-stream");
+        var sw = (meta && meta.screenW) || bitmap.width;
+        var sh = (meta && meta.screenH) || bitmap.height;
+        if (canvas.width !== sw || canvas.height !== sh) {
+          canvas.width = sw;
+          canvas.height = sh;
+          state.ctx = null;
+          state.hasFullFrame = false;
+        }
+        var frameX = (meta && meta.x) || 0;
+        var frameY = (meta && meta.y) || 0;
+        var isFull = frameX === 0 && frameY === 0 && bitmap.width === sw && bitmap.height === sh;
+        // 中途接入的查看器可能先收到一张局部补丁；没有整帧底图时先等 keyframe，
+        // 避免把一小块画面画在黑底上。
+        if (!state.hasFullFrame && !isFull) {
+          bitmap.close();
+          state.painting = false;
+          if (state.pendingFrame) {
+            var skipped = state.pendingFrame;
+            state.pendingFrame = null;
+            paintFrame(skipped.bytes, token, skipped.meta);
+          }
+          return;
+        }
+        if (isFull) state.hasFullFrame = true;
+        if (!state.ctx) {
+          state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+        }
+        if (state.ctx) state.ctx.drawImage(bitmap, frameX, frameY);
+        state.frameWidth = sw;
+        state.frameHeight = sh;
+        bitmap.close();
+        state.painting = false;
+        onFramePainted();
+        if (state.pendingFrame) {
+          var next = state.pendingFrame;
+          state.pendingFrame = null;
+          paintFrame(next.bytes, token, next.meta);
+        }
+      })
+      .catch(function () {
+        state.painting = false;
         state.pendingFrame = null;
-        paintFrame(next, token);
-      }
-    };
-    img.addEventListener("load", function () { done(true); }, { once: true });
-    img.addEventListener("error", function () { done(false); }, { once: true });
-    if (state.objectUrl) releaseObjectUrl();
-    state.objectUrl = url;
-    img.src = url;
+        if (token === state.streamToken) onStreamError();
+      });
   }
 
   function findHeaderEnd(buf) {
@@ -190,7 +220,16 @@
         if (buf.length < headerEnd + 4 + len) break;
         var jpeg = buf.slice(headerEnd + 4, headerEnd + 4 + len);
         buf = buf.slice(headerEnd + 4 + len);
-        paintFrame(jpeg, token);
+        var xm = /X-LR-X:\s*(\d+)/i.exec(head);
+        var ym = /X-LR-Y:\s*(\d+)/i.exec(head);
+        var wm = /X-LR-W:\s*(\d+)/i.exec(head);
+        var hm = /X-LR-H:\s*(\d+)/i.exec(head);
+        paintFrame(jpeg, token, {
+          x: xm ? Number(xm[1]) : 0,
+          y: ym ? Number(ym[1]) : 0,
+          screenW: wm ? Number(wm[1]) : 0,
+          screenH: hm ? Number(hm[1]) : 0,
+        });
       }
       if (buf.length > 4 * 1024 * 1024) buf = new Uint8Array(0); // 防御畸形流
     }
@@ -200,6 +239,7 @@
     state.streamToken += 1;
     state.painting = false;
     state.pendingFrame = null;
+    state.hasFullFrame = false;
     if (state.streamAbort) {
       try { state.streamAbort.abort(); } catch (e) { /* ignore */ }
       state.streamAbort = null;
@@ -271,14 +311,15 @@
         }
       } else if (frame.jpeg) {
         state.fallbackSeq = frame.seq;
-        var img = $("s-stream");
-        img.src = "data:image/jpeg;base64," + frame.jpeg;
-        if (state.loading) {
-          state.loading = false;
-          hideOverlay();
-          setState("兼容画面 · 实时", true);
-          try { $("s-stage").focus({ preventScroll: true }); } catch (e) { /* ignore */ }
-        }
+        var raw = atob(frame.jpeg);
+        var bytes = new Uint8Array(raw.length);
+        for (var i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+        paintFrame(bytes, state.streamToken, {
+          x: frame.x || 0,
+          y: frame.y || 0,
+          screenW: frame.width || 0,
+          screenH: frame.height || 0,
+        });
       }
     } catch (e) {
       /* 继续轮询，超时后由下方统一报错 */
@@ -297,14 +338,12 @@
     setOverlay(title || "画面加载失败", desc || "请检查对方是否仍在远控、网络是否正常。", true, false);
   }
 
-  function onStreamLoad() {
+  function onFramePainted() {
     if (state.ended) return;
-    // 如果 MJPEG 在兼容通道切换后又恢复，优先回到正常流。
-    if (state.fallback && !String($("s-stream").src || "").startsWith("data:")) stopFallback();
     if (state.loading) {
       state.loading = false;
       clearTimeout(state.loadTimer);
-      setState("端到端加密 · 实时画面", true);
+      setState(state.fallback ? "兼容画面 · 实时" : "端到端加密 · 实时画面", true);
       hideOverlay();
       state.errorCount = 0;
       // 首帧出现后把焦点交给画面，键盘可以直接操作对方。
@@ -326,10 +365,10 @@
   }
 
   function contentBox() {
-    var img = $("s-stream");
-    var rect = img.getBoundingClientRect();
-    var w = img.naturalWidth || state.screen.width || 0;
-    var h = img.naturalHeight || state.screen.height || 0;
+    var canvas = $("s-stream");
+    var rect = canvas.getBoundingClientRect();
+    var w = state.frameWidth || canvas.width || state.screen.width || 0;
+    var h = state.frameHeight || canvas.height || state.screen.height || 0;
     if (!w || !h || rect.width <= 0 || rect.height <= 0) {
       return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, ok: false };
     }
@@ -609,8 +648,6 @@
       void loadInfo(false);
     });
     $("s-close").addEventListener("click", closeWindow);
-    $("s-stream").addEventListener("load", onStreamLoad);
-    $("s-stream").addEventListener("error", onStreamError);
 
     window.addEventListener("pagehide", function () {
       clearTimeout(state.pollTimer);

@@ -30,9 +30,11 @@ child.stdout.on("data", (chunk) => {
       const cx = body.readInt32LE(21);
       const cy = body.readInt32LE(25);
       const vis = body[29];
-      const len = body.readUInt32LE(30);
-      const jpeg = body.subarray(34, 34 + len);
-      console.log(`frame seq=${seq} ${w}x${h} cursor=${cx},${cy},${vis} bytes=${len} dt=${Date.now() - t0}ms`);
+      const x = body.readUInt32LE(30);
+      const y = body.readUInt32LE(34);
+      const len = body.readUInt32LE(38);
+      const jpeg = body.subarray(42, 42 + len);
+      console.log(`frame seq=${seq} ${w}x${h} @${x},${y} cursor=${cx},${cy},${vis} bytes=${len} dt=${Date.now() - t0}ms`);
       if (!got) {
         writeFileSync(path.resolve("test/helper-frame.jpg"), jpeg);
         console.log("saved test/helper-frame.jpg");
