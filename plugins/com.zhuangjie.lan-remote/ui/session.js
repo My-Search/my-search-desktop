@@ -19,6 +19,7 @@
     screen: { width: 0, height: 0 },
     quality: "hd",
     fps: 60,
+    cursorOverlay: false,
     qualityBusy: false,
     keyboardNative: false,
     keyboardWanted: true,
@@ -108,6 +109,8 @@
     var q = info.quality || {};
     state.quality = q.quality || "hd";
     state.fps = Number(q.fps) || 60;
+    state.cursorOverlay = info.cursorOverlay === true;
+    if (!state.cursorOverlay) $("s-cursor").hidden = true;
     if ($("s-quality")) $("s-quality").value = state.quality;
     if ($("s-fps")) $("s-fps").value = String(state.fps);
   }
@@ -406,6 +409,28 @@
     return { nx: Math.max(0, Math.min(1, nx)), ny: Math.max(0, Math.min(1, ny)) };
   }
 
+  function updateCursor(e) {
+    var el = $("s-cursor");
+    if (!state.cursorOverlay || state.ended) {
+      el.hidden = true;
+      return;
+    }
+    var p = normPoint(e);
+    if (!p) {
+      el.hidden = true;
+      return;
+    }
+    var stage = $("s-stage");
+    var rect = stage.getBoundingClientRect();
+    el.style.left = (e.clientX - rect.left) + "px";
+    el.style.top = (e.clientY - rect.top) + "px";
+    el.hidden = false;
+  }
+
+  function hideCursor() {
+    $("s-cursor").hidden = true;
+  }
+
   function postInput(data, keepalive) {
     if (!state.inputUrl || state.ended) return Promise.resolve(false);
     if (state.fallback && state.info && state.info.sessionId) {
@@ -513,6 +538,7 @@
   function onWindowBlur() {
     // 鼠标点到本机其他窗口时立即释放钩子，避免把本机键盘继续吞掉。
     state.focused = false;
+    hideCursor();
     void stopKeyboardCapture(true);
     releaseAllKeys();
   }
@@ -561,6 +587,7 @@
 
   function onMouseMove(e) {
     if (state.ended) return;
+    updateCursor(e);
     var p = normPoint(e);
     if (!p) return;
     sendMove(p.nx, p.ny);
@@ -791,6 +818,8 @@
     renderKeyboardState();
     window.addEventListener("focus", onWindowFocus);
     stage.addEventListener("mousemove", onMouseMove);
+    stage.addEventListener("mouseenter", updateCursor);
+    stage.addEventListener("mouseleave", hideCursor);
     stage.addEventListener("mousedown", onMouseDown);
     stage.addEventListener("mouseup", onMouseUp);
     stage.addEventListener("contextmenu", function (e) { e.preventDefault(); });

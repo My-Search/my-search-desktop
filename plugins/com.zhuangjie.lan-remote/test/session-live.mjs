@@ -63,6 +63,8 @@ const sessionInfo = conn.result.session;
 console.log("session", sessionInfo.streamUrl, sessionInfo.inputUrl);
 console.log("default fps", sessionInfo.quality && sessionInfo.quality.fps);
 if (!sessionInfo.quality || Number(sessionInfo.quality.fps) !== 60) throw new Error("默认帧率不是 60");
+if (sessionInfo.cursorOverlay !== true) throw new Error("查看器没有启用独立光标层");
+console.log("cursor overlay", sessionInfo.cursorOverlay);
 
 await new Promise((r) => setTimeout(r, 1200));
 const frame = await B.call("remote.frame", { seq: -1 });

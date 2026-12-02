@@ -233,6 +233,9 @@ export class ControlServer {
       const screen = this.getScreen();
       const requestedQuality = normalizeCaptureQuality(hello.quality || cfg.captureQuality || "hd");
       const requestedFps = normalizeCaptureFps(hello.fps, cfg.captureFps);
+      // 新版查看器会自己画独立光标层；被控端就不再把系统光标烤进视频帧，
+      // 避免双光标，也让指针反馈不再受 JPEG 帧率限制。老查看器保持原行为。
+      const wantsCursorOverlay = hello.cursorOverlay === true;
       const qualityInfo = publicQuality(requestedQuality, requestedFps);
       const peer = {
         id: viewerId,
@@ -249,6 +252,7 @@ export class ControlServer {
         epoch: cfg.tempEpoch,
         quality: qualityInfo,
         fps: requestedFps,
+        cursorOverlay: wantsCursorOverlay,
       };
       socket.write(encodeMessage(TYPE_JSON, JSON.stringify(ready), sendState));
 
@@ -262,6 +266,7 @@ export class ControlServer {
         sessionId,
         quality: requestedQuality,
         fps: requestedFps,
+        cursorOverlay: wantsCursorOverlay,
         log: this.log,
       });
       this.active = session;
@@ -275,7 +280,10 @@ export class ControlServer {
       this.audit({ type: "in", result: "ok", host: ip, peerName: peer.name });
       this.log("info", `${peer.name} (${ip}) 已连接并认证`);
       try {
-        await this.helper.captureStart(captureParams(requestedQuality, requestedFps));
+        await this.helper.captureStart({
+          ...captureParams(requestedQuality, requestedFps),
+          cursor: !wantsCursorOverlay,
+        });
       } catch (e) {
         const message = `抓屏启动失败：${e?.message || e}`;
         this.log("error", message);
@@ -308,7 +316,7 @@ export class ControlServer {
 }
 
 class IncomingSession {
-  constructor({ server, socket, reader, sendState, recvKey, peer, sessionId, quality, fps, log }) {
+  constructor({ server, socket, reader, sendState, recvKey, peer, sessionId, quality, fps, cursorOverlay, log }) {
     this.server = server;
     this.socket = socket;
     this.reader = reader;
@@ -318,6 +326,7 @@ class IncomingSession {
     this.sessionId = sessionId;
     this.quality = quality || "hd";
     this.fps = normalizeCaptureFps(fps);
+    this.cursorOverlay = cursorOverlay === true;
     this.qualityBusy = false;
     this.log = log;
     this.closed = false;
@@ -391,7 +400,10 @@ class IncomingSession {
     }
     this.qualityBusy = true;
     try {
-      await this.server.helper.captureStart(captureParams(quality, nextFps));
+      await this.server.helper.captureStart({
+        ...captureParams(quality, nextFps),
+        cursor: !this.cursorOverlay,
+      });
       this.quality = quality;
       this.fps = nextFps;
       this.server.log("info", `画质/帧率切换：${publicQuality(quality, nextFps).label} · ${nextFps}fps`);

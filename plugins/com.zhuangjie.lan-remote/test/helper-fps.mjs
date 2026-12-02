@@ -4,6 +4,7 @@ import path from "node:path";
 const maxW = Number(process.env.LR_MAXW || 1600);
 const quality = Number(process.env.LR_QUALITY || 80);
 const fps = Number(process.env.LR_FPS || 30);
+const cursor = process.env.LR_CURSOR !== "0";
 const limit = Number(process.env.LR_FRAMES || 8);
 const exe = path.resolve("native/target/release/ms-remote-agent.exe");
 const child = spawn(exe, [], { stdio: ["pipe", "pipe", "pipe"] });
@@ -41,7 +42,7 @@ child.stdout.on("data", (chunk) => {
 child.on("exit", (code) => console.log("exit", code));
 child.stdin.write(JSON.stringify({ id: 1, cmd: "hello" }) + "\n");
 setTimeout(() => {
-  child.stdin.write(JSON.stringify({ id: 2, cmd: "capture.start", params: { maxW, quality, fps } }) + "\n");
+  child.stdin.write(JSON.stringify({ id: 2, cmd: "capture.start", params: { maxW, quality, fps, cursor } }) + "\n");
 }, 300);
 setTimeout(() => {
   console.log("timeout");

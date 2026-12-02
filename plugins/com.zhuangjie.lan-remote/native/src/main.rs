@@ -209,17 +209,22 @@ fn main() {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(60)
                     .clamp(2, 60) as u32;
+                let cursor = params
+                    .get("cursor")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
                 if let Ok(mut s) = settings.lock() {
                     s.max_w = max_w;
                     s.quality = quality;
                     s.fps = fps;
+                    s.cursor = cursor;
                 }
                 running.store(true, Ordering::SeqCst);
                 let (w, h) = capture::screen_size();
                 ok(
                     &writer,
                     id,
-                    json!({ "ok": true, "screenW": w, "screenH": h, "maxW": max_w, "quality": quality, "fps": fps }),
+                    json!({ "ok": true, "screenW": w, "screenH": h, "maxW": max_w, "quality": quality, "fps": fps, "cursor": cursor }),
                 );
             }
             "capture.keyframe" => {

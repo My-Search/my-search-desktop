@@ -37,7 +37,7 @@ import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.13";
+const PLUGIN_VERSION = "1.0.14";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -430,6 +430,7 @@ async function doConnect(params) {
       passwordEpoch: target.passwordEpoch,
       quality: normalizeCaptureQuality(p.quality),
       fps: normalizeCaptureFps(p.fps, cfg.captureFps),
+      cursorOverlay: true,
     });
   } catch (e) {
     const code = e?.code || "E_NETWORK";
@@ -550,6 +551,7 @@ async function doConnect(params) {
       port: target.port,
       screen: session.screen,
       quality: session.quality,
+      cursorOverlay: session.cursorOverlay === true,
       ...urls,
     },
   };
@@ -750,6 +752,7 @@ async function handle(id, method, params) {
         port: out.port,
         screen: out.session.screen,
         quality: out.session.quality,
+        cursorOverlay: out.session.cursorOverlay === true,
         ...out.urls,
       });
       return;

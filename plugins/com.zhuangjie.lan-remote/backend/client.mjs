@@ -70,6 +70,7 @@ export async function connectRemote({
   passwordEpoch = 0,
   quality = "hd",
   fps = 60,
+  cursorOverlay = true,
   timeoutMs = 8000,
 }) {
   const socket = connect({ host, port });
@@ -94,6 +95,7 @@ export async function connectRemote({
     clientEcdhPub: ecdh.publicB64,
     quality,
     fps,
+    cursorOverlay,
   };
   socket.write(encodeMessage(TYPE_JSON, JSON.stringify(hello), null));
 
@@ -226,6 +228,7 @@ export class RemoteSession extends EventEmitter {
     this.peer = ready.peer || { id: "", name: "远程设备" };
     this.screen = ready.screen || { width: 0, height: 0 };
     this.quality = ready.quality || { quality: "hd", label: "高清", maxW: 1600, jpegQuality: 85, fps: 60 };
+    this.cursorOverlay = ready.cursorOverlay === true;
     this.frameHandler = null;
     this.closeHandler = null;
     this.socket.on("close", () => this.finish("连接已断开"));

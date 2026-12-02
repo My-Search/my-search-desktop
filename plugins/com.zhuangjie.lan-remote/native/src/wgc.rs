@@ -30,7 +30,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL};
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1, IDXGIDevice,
+};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -287,7 +289,7 @@ pub struct WgcCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     pool: Direct3D11CaptureFramePool,
-    _session: GraphicsCaptureSession,
+    session: GraphicsCaptureSession,
     staging: Option<ID3D11Texture2D>,
     staging_w: u32,
     staging_h: u32,
@@ -321,10 +323,55 @@ impl WgcCapture {
             let target_w = size.Width.max(1) as u32;
             let target_h = size.Height.max(1) as u32;
 
+            // D3D11CreateDevice(None, ...) 在装有 ToDesk/Oray/GameViewer 等
+            // 虚拟显示器驱动的机器上可能选中虚拟适配器，该适配器没有
+            // VideoProcessor，导致 GPU 缩放大面积回退 CPU。这里优先选择
+            // 「有输出连接到主显示器」的硬件适配器；找不到就保持默认。
+            let factory: IDXGIFactory1 = CreateDXGIFactory1::<IDXGIFactory1>()
+                .map_err(|e| format!("创建 DXGI 工厂失败: {e}"))?;
+            let mut best_adapter: Option<IDXGIAdapter> = None;
+            let mut best_memory = 0usize;
+            let mut adapter_index = 0u32;
+            loop {
+                let Ok(adapter) = factory.EnumAdapters(adapter_index) else {
+                    break;
+                };
+                adapter_index += 1;
+                let Ok(desc) = adapter.GetDesc() else {
+                    continue;
+                };
+                let mut output_index = 0u32;
+                let mut drives_primary = false;
+                loop {
+                    let Ok(output) = adapter.EnumOutputs(output_index) else {
+                        break;
+                    };
+                    output_index += 1;
+                    if let Ok(output_desc) = output.GetDesc() {
+                        if output_desc.Monitor == monitor {
+                            drives_primary = true;
+                            break;
+                        }
+                    }
+                }
+                let memory = desc.DedicatedVideoMemory;
+                if drives_primary && memory > best_memory {
+                    best_memory = memory;
+                    best_adapter = Some(adapter);
+                    let name = String::from_utf16_lossy(&desc.Description)
+                        .trim_end_matches('\0')
+                        .to_string();
+                    eprintln!(
+                        "[ms-remote-agent] 选择显卡适配器: {name} ({} MB)",
+                        memory / (1024 * 1024)
+                    );
+                }
+            }
+
             let mut d3d_device: Option<ID3D11Device> = None;
             let mut d3d_context: Option<ID3D11DeviceContext> = None;
-            D3D11CreateDevice(
-                None::<&IDXGIAdapter>,
+            let create_result = D3D11CreateDevice(
+                best_adapter.as_ref(),
                 D3D_DRIVER_TYPE_HARDWARE,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
@@ -333,8 +380,26 @@ impl WgcCapture {
                 Some(&mut d3d_device),
                 None,
                 Some(&mut d3d_context),
-            )
-            .map_err(|e| format!("D3D11CreateDevice 失败: {e}"))?;
+            );
+            if create_result.is_err() && best_adapter.is_some() {
+                // 选中的显卡和当前桌面输出不兼容时，退回系统默认设备。
+                d3d_device = None;
+                d3d_context = None;
+                D3D11CreateDevice(
+                    None::<&IDXGIAdapter>,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_device),
+                    None,
+                    Some(&mut d3d_context),
+                )
+                .map_err(|e| format!("D3D11CreateDevice 失败: {e}"))?;
+            } else {
+                create_result.map_err(|e| format!("D3D11CreateDevice 失败: {e}"))?;
+            }
 
             let d3d_device = d3d_device.ok_or("D3D11 设备为空")?;
             let d3d_context = d3d_context.ok_or("D3D11 上下文为空")?;
@@ -377,7 +442,7 @@ impl WgcCapture {
                 device: d3d_device,
                 context: d3d_context,
                 pool,
-                _session: session,
+                session,
                 staging: None,
                 staging_w: 0,
                 staging_h: 0,
@@ -598,6 +663,12 @@ impl Capturer for WgcCapture {
 
         let _ = frame.Close();
         result
+    }
+
+    fn set_cursor(&mut self, enabled: bool) {
+        if let Err(e) = self.session.SetIsCursorCaptureEnabled(enabled) {
+            eprintln!("[ms-remote-agent] 切换画面光标失败: {e}");
+        }
     }
 }
 

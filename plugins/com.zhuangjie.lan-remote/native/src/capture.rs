@@ -26,6 +26,8 @@ pub struct CaptureSettings {
     pub max_w: u32,
     pub quality: u8,
     pub fps: u32,
+    /// true 时把系统光标绘进画面；查看器支持独立光标层时会关闭，避免双光标。
+    pub cursor: bool,
 }
 
 impl Default for CaptureSettings {
@@ -34,6 +36,7 @@ impl Default for CaptureSettings {
             max_w: 1600,
             quality: 80,
             fps: 60,
+            cursor: true,
         }
     }
 }
@@ -111,6 +114,8 @@ pub struct Grab {
 
 pub trait Capturer {
     fn grab(&mut self, max_w: u32) -> Result<Option<Grab>, String>;
+    /// 切换系统光标是否绘入画面；GDI 后端没有光标，默认无需处理。
+    fn set_cursor(&mut self, _enabled: bool) {}
 }
 
 #[cfg(windows)]
@@ -178,6 +183,7 @@ pub fn capture_loop(
     let mut last_cursor_x: i32 = 0;
     let mut last_cursor_y: i32 = 0;
     let mut last_cursor_visible = false;
+    let mut last_cursor_mode: Option<bool> = None;
     // 定时补一张整帧，供 MJPEG 回环被拦截时的兼容通道重建完整画面。
     let mut last_full = Instant::now();
 
@@ -218,7 +224,7 @@ pub fn capture_loop(
             eprintln!("[ms-remote-agent] 抓屏循环启动");
         }
 
-        let (max_w, quality, fps) = {
+        let (max_w, quality, fps, cursor) = {
             let s = match settings.lock() {
                 Ok(s) => s,
                 Err(_) => {
@@ -226,8 +232,15 @@ pub fn capture_loop(
                     continue;
                 }
             };
-            (s.max_w, s.quality, s.fps)
+            (s.max_w, s.quality, s.fps, s.cursor)
         };
+
+        if let Some(c) = ctx.as_mut() {
+            if last_cursor_mode != Some(cursor) {
+                c.set_cursor(cursor);
+                last_cursor_mode = Some(cursor);
+            }
+        }
 
         let started = Instant::now();
         let result = match ctx.as_mut() {
@@ -392,6 +405,7 @@ pub fn capture_loop(
                     writer.event("capture_error", &e);
                 }
                 ctx = None;
+                last_cursor_mode = None;
             }
         }
 

@@ -20,6 +20,7 @@ var ms = {
       if (method === "remote.sessionInfo") return Promise.resolve({
         ok: true, sessionId: "demo-session-001", peerName: "工作室台式机",
         host: "192.168.1.8", port: 45931, screen: { width: 1280, height: 720 },
+        cursorOverlay: true,
         streamUrl: "/stream", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
       });
       return Promise.resolve({ ok: true });
@@ -120,10 +121,14 @@ async function waitFor(expr, timeout = 4000) {
 await S("Page.navigate", { url: base + "/" }, sessionId);
 await waitFor("window.__ready === true");
 await new Promise((r) => setTimeout(r, 500));
+await ev("document.getElementById('s-stage').dispatchEvent(new MouseEvent('mousemove',{clientX:640,clientY:400,bubbles:true}))");
+await new Promise((r) => setTimeout(r, 100));
 const shot = await S("Page.captureScreenshot", { format: "png" }, sessionId);
 await writeFile(path.join(root, "test", "_shot-lan-remote-session.png"), Buffer.from(shot.result.data, "base64"));
 console.log("errors", errors);
 console.log("overlay hidden", await ev("document.getElementById('s-overlay').hidden"));
+console.log("cursor hidden", await ev("document.getElementById('s-cursor').hidden"));
+console.log("cursor pos", await ev("document.getElementById('s-cursor').style.left + ' ' + document.getElementById('s-cursor').style.top"));
 console.log("resolution", await ev("document.getElementById('s-resolution').textContent"));
 chrome.kill();
 server.close();
