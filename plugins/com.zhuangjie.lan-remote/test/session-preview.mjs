@@ -77,6 +77,11 @@ var ms = {
         return Promise.resolve({ ok: true, path: "D:\\远端\\资料\\季度报告.pdf", isDir: false, dir: "D:\\远端\\资料" });
       }
       if (method === "remote.pull") return Promise.resolve({ ok: true, reqId: "pull-1" });
+      if (method === "remote.dragOutBegin") return Promise.resolve({ ok: true });
+      if (method === "remote.dragOutCancel") return Promise.resolve({ ok: true });
+      if (method === "remote.dragOutDrop") {
+        return Promise.resolve({ ok: true, name: "季度报告.pdf", dir: "C:\\Users\\x\\Desktop", fallback: false });
+      }
       if (method === "remote.listDir") {
         var p = (params && params.path) || "C:\\Users\\x\\Downloads\\局域网远控接收";
         return Promise.resolve({
@@ -293,6 +298,20 @@ const pulled = await ev("JSON.stringify((window.__callLog.filter(function (c) { 
 console.log("pull via drag", pulled);
 if (pulled.indexOf("季度报告.pdf") < 0) throw new Error("拖拽取回没有把文件路径发给后台: " + pulled);
 if (!(await ev("document.getElementById('s-pull-zone').hidden"))) throw new Error("松手后取回提示没有收起");
+
+/* ---------- 拖出窗口：拖到窗口外松手，按屏幕落点取回 ---------- */
+await ev(
+  `(function(){var s=document.getElementById('s-stage');` +
+    `s.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,clientX:640,clientY:300,button:0}));` +
+    `s.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:1300,clientY:400,button:0,screenX:1400,screenY:500}));})()`
+);
+await waitFor("window.__callLog.some(function (c) { return c.method === 'remote.dragOutBegin'; })", 4000);
+console.log("drag out begin");
+await ev(`document.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:1300,clientY:400,button:0,screenX:1400,screenY:500}))`);
+await waitFor("window.__callLog.some(function (c) { return c.method === 'remote.dragOutDrop'; })", 4000);
+const dropCall = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.dragOutDrop'; }).pop() || {}).params)");
+console.log("drag out drop", dropCall);
+if (dropCall.indexOf("1400") < 0) throw new Error("拖出窗口的屏幕落点没有传给后台: " + dropCall);
 
 // 进度面板：sending 显示百分比，done 显示完成。
 await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度报告.pdf', size: 1000, sent: 400, state: 'sending' })");

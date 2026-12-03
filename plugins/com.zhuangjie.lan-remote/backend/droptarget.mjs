@@ -104,8 +104,7 @@ if ($wantItem) {
 }
 `;
 
-function runScript(mode, nx, ny, display, timeoutMs) {
-  const dx = Number(display && display.x) || 0;
+function runScript(mode, nx, ny, display, timeoutMs) {  const dx = Number(display && display.x) || 0;
   const dy = Number(display && display.y) || 0;
   const dw = Number(display && display.w) || 0;
   const dh = Number(display && display.h) || 0;
@@ -168,5 +167,150 @@ export async function itemAt(nx, ny, display) {
     x: r.x || 0,
     y: r.y || 0,
     message: r.ok === true ? "" : r.message || "光标下面不是资源管理器里的文件",
+  };
+}
+
+/* ---------- 查看器本机：按屏幕坐标找落点 ---------- */
+
+const SCREEN_SCRIPT = (x, y) => `
+$ErrorActionPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$x = ${x}
+$y = ${y}
+$dir = ''
+$win = ''
+$sub = ''
+$desktop = $false
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class WT {
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public struct POINT { public int X; public int Y; }
+}
+"@
+function ClassOf($h) {
+  $sb = New-Object System.Text.StringBuilder 256
+  [WT]::GetClassName($h, $sb, 256) | Out-Null
+  return $sb.ToString()
+}
+function TitleOf($h) {
+  $sb = New-Object System.Text.StringBuilder 512
+  [WT]::GetWindowText($h, $sb, 512) | Out-Null
+  return $sb.ToString()
+}
+function Test-Point($r) {
+  if (-not $r) { return $false }
+  if ($r.Width -le 0 -or $r.Height -le 0) { return $false }
+  return ($x -ge ($r.X - 2) -and $x -le ($r.X + $r.Width + 2) -and $y -ge ($r.Y - 2) -and $y -le ($r.Y + $r.Height + 2))
+}
+
+# 先看光标处最顶层的窗口是谁：只有它本身是资源管理器窗口（或桌面）才算数，
+# 不能因为某个资源管理器窗口恰好铺满屏幕、被别的窗口压着就把文件丢进去。
+$pt = New-Object WT+POINT
+$pt.X = $x
+$pt.Y = $y
+$top = [WT]::WindowFromPoint($pt)
+$rootH = [WT]::GetAncestor($top, 2)
+$rootCls = ClassOf $rootH
+$topCls = ClassOf $top
+
+if ($rootCls -eq 'Progman' -or $rootCls -eq 'WorkerW' -or
+    $topCls -eq 'Progman' -or $topCls -eq 'WorkerW' -or
+    $topCls -eq 'SHELLDLL_DefView') {
+  $desktop = $true
+  $dir = [Environment]::GetFolderPath('Desktop')
+  $win = '桌面'
+} else {
+  $shell = New-Object -ComObject Shell.Application
+  $title = TitleOf $rootH
+  $pick = $null
+  # Windows 11 的多标签资源管理器：多个标签共享同一个 HWND，用窗口标题对上当前标签。
+  foreach ($w in @($shell.Windows())) {
+    $hwnd = 0
+    try { $hwnd = [int64]$w.HWND } catch { $hwnd = 0 }
+    if ($hwnd -eq 0 -or $hwnd -ne [int64]$rootH) { continue }
+    if (-not $pick) { $pick = $w }
+    $ln = ''
+    try { $ln = [string]$w.LocationName } catch { $ln = '' }
+    if ($ln -and $title -and ($title -eq $ln -or $title.StartsWith($ln))) { $pick = $w; break }
+  }
+  if ($pick) {
+    $p = ''
+    try { $p = [string]$pick.Document.Folder.Self.Path } catch { $p = '' }
+    if ($p) {
+      $dir = $p
+      try { $win = [string]$pick.LocationName } catch { $win = '' }
+      try { $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64]$pick.HWND) } catch { $root = $null }
+      if ($root) {
+        foreach ($ct in @('ListItem', 'DataItem', 'TreeItem')) {
+          if ($sub) { break }
+          try {
+            $cond = New-Object System.Windows.Automation.PropertyCondition(
+              [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+              [System.Windows.Automation.ControlType]::$ct)
+            foreach ($it in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+              $r = $null
+              try { $r = $it.Current.BoundingRectangle } catch { $r = $null }
+              if (-not (Test-Point $r)) { continue }
+              $nm = ''
+              try { $nm = [string]$it.Current.Name } catch { $nm = '' }
+              if (-not $nm -or $nm -match '[\\\\/:*?"<>|]') { continue }
+              $cand = Join-Path $p $nm
+              if (Test-Path -LiteralPath $cand -PathType Container) { $sub = $nm; $dir = $cand; break }
+            }
+          } catch { }
+        }
+      }
+    }
+  }
+}
+
+[pscustomobject]@{ ok = [bool]$dir; dir = $dir; window = $win; sub = $sub; desktop = $desktop } | ConvertTo-Json -Compress
+`;
+
+/**
+ * 本机落点：屏幕物理坐标下面是哪个文件夹。
+ * 资源管理器窗口里优先取“光标压着的子文件夹”，否则取该窗口当前目录；桌面返回桌面目录。
+ * @param {number} x 屏幕物理像素
+ * @param {number} y 屏幕物理像素
+ */
+export async function dropDirAtScreen(x, y) {
+  const px = Math.round(Number(x) || 0);
+  const py = Math.round(Number(y) || 0);
+  const r = await new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SCREEN_SCRIPT(px, py)],
+      { windowsHide: true, timeout: 9000, maxBuffer: 256 * 1024, encoding: "utf8" },
+      (err, stdout) => {
+        if (err) {
+          resolve({ ok: false, message: "落点解析超时" });
+          return;
+        }
+        const lines = String(stdout || "").trim().split(/\r?\n/).filter(Boolean);
+        const last = lines.length ? lines[lines.length - 1] : "";
+        try {
+          resolve({ ...JSON.parse(last), x: px, y: py });
+        } catch {
+          resolve({ ok: false, message: "落点解析没有输出" });
+        }
+      }
+    );
+  });
+  return {
+    ok: r.ok === true && Boolean(r.dir),
+    dir: String(r.dir || ""),
+    window: String(r.window || ""),
+    sub: String(r.sub || ""),
+    desktop: r.desktop === true,
+    x: px,
+    y: py,
+    message: r.ok === true ? "" : r.message || "光标下不是资源管理器窗口或桌面",
   };
 }

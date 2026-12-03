@@ -9,6 +9,7 @@
 import { mkdirSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { platform } from "node:os";
+import { basename } from "node:path";
 import { createInterface } from "node:readline";
 
 import {
@@ -33,6 +34,7 @@ import {
 import { connectRemote, RemoteSession } from "./client.mjs";
 import { CLIP_TEXT_LIMIT, decodeClipImage, describeImage, encodeClipImage, hashBytes, hashText } from "./clip.mjs";
 import { Discovery, externalIPv4Interfaces } from "./discovery.mjs";
+import { dropDirAtScreen } from "./droptarget.mjs";
 import { Helper } from "./helper.mjs";
 import { KeyboardHook } from "./keyboard-hook.mjs";
 import { SessionHub } from "./hub.mjs";
@@ -296,6 +298,24 @@ function resolveOut(sessionId) {
   return list[0] || null;
 }
 
+/** 问被控端：这个归一化坐标下面那个条目的完整路径（拖拽取回用）。 */
+function requestItemAt(out, nx, ny) {
+  const reqId = randomBytes(6).toString("hex");
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      dirWaiters.delete(reqId);
+      reject(Object.assign(new Error("对方没有响应落点解析"), { code: "E_PEER_TIMEOUT" }));
+    }, 9000);
+    timer.unref?.();
+    dirWaiters.set(reqId, { resolve, reject, timer });
+    if (!out.session.sendItemAt(reqId, nx, ny)) {
+      clearTimeout(timer);
+      dirWaiters.delete(reqId);
+      reject(Object.assign(new Error("控制通道已断开"), { code: "E_SESSION_CLOSED" }));
+    }
+  });
+}
+
 function requestQualityChange(out, preset, fps) {
   const session = out?.session;
   if (!sessionLive(session)) return Promise.resolve({ ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
@@ -373,6 +393,7 @@ function closeOut(out, reason) {
   outs.delete(id);
   clearTimeout(out.clipAckTimer);
   out.clipAckTimer = null;
+  out.dragOut = null;
   out.pull?.dispose();
   if (out.keyboardNative) {
     out.keyboardNative = false;
@@ -1465,12 +1486,101 @@ async function handle(id, method, params) {
         return;
       }
       const reqId = randomBytes(6).toString("hex");
+      // 指定落点（比如拖到某个文件夹上松手）：只对这一次取回生效。
+      if (params?.dir) out.pull.expect(reqId, String(params.dir));
       if (!out.session.sendPull(reqId, target)) {
         result(id, { ok: false, code: "E_SESSION_CLOSED", message: "控制通道已断开" });
         return;
       }
       log("info", `开始从 ${out.peerName} 取回文件：${target}`);
       result(id, { ok: true, reqId });
+      return;
+    }
+
+    // 拖拽取回第一步：鼠标已经拖出会话窗口。先在按下点松开（取消远端拖拽），
+    // 同时解析按下点下面那个文件；松手位置等 drop 时再算。
+    case "remote.dragOutBegin": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      if (!out.session.supports("drop")) {
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      const nx = Number(params?.nx);
+      const ny = Number(params?.ny);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+        result(id, { ok: false, code: "E_BAD_POINT", message: "缺少按下点坐标" });
+        return;
+      }
+      if (out.dragOut) {
+        result(id, { ok: true });
+        return;
+      }
+      // 松手落在按下点：远端资源管理器的拖拽原地取消，不会把文件丢到别处。
+      out.session.sendInput({ t: "mouse", action: "up", button: "left", nx, ny });
+      out.dragOut = {
+        press: { nx, ny },
+        item: requestItemAt(out, nx, ny).catch((e) => ({ ok: false, message: e?.message || "无法解析光标下的文件" })),
+      };
+      result(id, { ok: true });
+      return;
+    }
+
+    // 拖拽取回第二步：在本机松手。按屏幕落点找本机文件夹（或桌面），把文件取回到那里。
+    case "remote.dragOutDrop": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      const drag = out.dragOut;
+      out.dragOut = null;
+      if (!drag) {
+        result(id, { ok: false, code: "E_NO_DRAG", message: "没有进行中的拖拽" });
+        return;
+      }
+      const info = await drag.item;
+      if (!info || info.ok !== true || !info.path) {
+        const message = (info && info.message) || "按下点下面不是远端资源管理器里的文件";
+        notify("drag-out", { ok: false, message });
+        result(id, { ok: false, code: "E_PICK", message });
+        return;
+      }
+      if (info.isDir) {
+        const message = "只能取回文件：文件夹请先在远端压缩成一个包";
+        notify("drag-out", { ok: false, message });
+        result(id, { ok: false, code: "E_IS_DIR", message });
+        return;
+      }
+      const x = Number(params?.x) || 0;
+      const y = Number(params?.y) || 0;
+      let dir = "";
+      if (x > 0 || y > 0) {
+        const spot = await dropDirAtScreen(x, y);
+        if (spot.ok && spot.dir) dir = spot.dir;
+        log("debug", `拖拽落点 ${x},${y} → ${spot.dir || spot.message}`);
+      }
+      const reqId = randomBytes(6).toString("hex");
+      if (dir) out.pull.expect(reqId, dir);
+      if (!out.session.sendPull(reqId, info.path)) {
+        notify("drag-out", { ok: false, message: "控制通道已断开" });
+        result(id, { ok: false, code: "E_SESSION_CLOSED", message: "控制通道已断开" });
+        return;
+      }
+      const name = basename(info.path) || info.path;
+      log("info", `拖拽取回：${name} → ${dir || "默认接收目录"}`);
+      notify("drag-out", { ok: true, name, dir: dir || receiveDir(), fallback: !dir });
+      result(id, { ok: true, name, dir: dir || receiveDir(), fallback: !dir });
+      return;
+    }
+
+    case "remote.dragOutCancel": {
+      const out = resolveOut(params?.sessionId);
+      if (out && out.dragOut) out.dragOut = null;
+      result(id, { ok: true });
       return;
     }
 

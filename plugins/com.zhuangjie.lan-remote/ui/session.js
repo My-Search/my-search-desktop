@@ -72,6 +72,8 @@
       pullZone: false,
       pullConsumed: false,
       pullBusy: false,
+      /** 已把远端文件拖出窗口：{ press, at }，等在本机松手后按光标落点取回。 */
+      dragOut: null,
     };
   }
 
@@ -988,6 +990,11 @@
     // 鼠标点到本机其他窗口时立即释放钩子，避免把本机键盘继续吞掉。
     state.focused = false;
     hideCursor();
+    if (state.dragOut) {
+      // 焦点被别的窗口拿走（不是松手，是点了别处）：这次拖拽作废。
+      state.dragOut = null;
+      void call("remote.dragOutCancel", { sessionId: state.info && state.info.sessionId }).catch(function () { /* ignore */ });
+    }
     void stopKeyboardCapture(true);
     releaseAllKeys();
     // 拖拽取回时窗口失焦收不到 mouseup：补一次抬起，别让远端鼠标一直按着。
@@ -1515,7 +1522,13 @@
 
   function onMouseMove(e) {
     if (state.ended) return;
+    // 已经拖出窗口：松手位置交给 dragOutDrop 处理，不再往远端送移动。
+    if (state.dragOut) return;
     updateCursor(e);
+    if (state.press && outsideWindow(e)) {
+      beginDragOut();
+      return;
+    }
     var p = normPoint(e);
     if (!p) return;
     // 按住拖动时，滑到画面底部就露出“松手取回本机”的落点提示。
@@ -1525,6 +1538,36 @@
       if (dx * dx + dy * dy > 24 * 24) showPullZone(true);
     }
     sendMove(p.nx, p.ny);
+  }
+
+  /** 指针是否已经离开会话窗口（client 坐标越过视口边界）。 */
+  function outsideWindow(e) {
+    return e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight;
+  }
+
+  /**
+   * 把远端文件拖出窗口：先在按下点松开取消远端拖拽，再等本机松手时按落点取回。
+   * 松手可能落在资源管理器窗口、桌面或别的程序上，落点由后台按屏幕坐标解析。
+   */
+  function beginDragOut() {
+    if (state.ended || state.dragOut || state.pullBusy) return;
+    var press = state.press;
+    var sid = state.info && state.info.sessionId;
+    if (!press || !sid) return;
+    state.dragOut = { press: press, at: Date.now() };
+    state.pendingMove = null;
+    hideCursor();
+    showPullZone(false);
+    toast("松手：把远端文件取到光标下的文件夹 / 桌面");
+    call("remote.dragOutBegin", { sessionId: sid, nx: press.nx, ny: press.ny }).then(function (r) {
+      if (!r || !r.ok) {
+        if (state.dragOut) state.dragOut = null;
+        toast((r && r.message) || "拖拽取回失败", true);
+      }
+    }).catch(function (e) {
+      if (state.dragOut) state.dragOut = null;
+      toast((e && e.message) || "拖拽取回失败", true);
+    });
   }
 
   function onMouseDown(e) {
@@ -1581,6 +1624,25 @@
   /** 松手统一入口：落在取回区 = 取回文件，否则就是普通的鼠标抬起。 */
   function onDocMouseUp(e) {
     if (state.ended) return;
+    // 拖出窗口后在本机松手：按屏幕落点把文件取回到光标下的文件夹 / 桌面。
+    if (state.dragOut) {
+      state.dragOut = null;
+      state.press = null;
+      showPullZone(false);
+      if (outsideWindow(e)) {
+        var dpr = window.devicePixelRatio || 1;
+        void call("remote.dragOutDrop", {
+          sessionId: state.info && state.info.sessionId,
+          x: Math.round((Number(e.screenX) || 0) * dpr),
+          y: Math.round((Number(e.screenY) || 0) * dpr),
+        }).catch(function () { /* ignore */ });
+      } else {
+        // 又拖回窗口里松手：取消这次取回，不落到别的目录。
+        void call("remote.dragOutCancel", { sessionId: state.info && state.info.sessionId }).catch(function () { /* ignore */ });
+      }
+      e.preventDefault();
+      return;
+    }
     var press = state.press;
     var zoneHit = false;
     if (press && state.pullZone) {
@@ -1950,7 +2012,12 @@
       // 反向取回：远端 → 本机，完成后提示保存位置。
       var offPull = ms.backend.onNotification("pull-done", function (p) {
         if (!p) return;
-        toast("已取回：" + (p.name || "文件") + (p.path ? "（已存到接收目录）" : ""));
+        var where = "";
+        if (p.path) {
+          var dir = String(p.path).replace(/[\\/][^\\/]+$/, "");
+          where = dir ? "（" + dir.replace(/^.*[\\/]/, "") + "）" : "";
+        }
+        toast("已取回：" + (p.name || "文件") + where);
       });
       if (typeof offPull === "function") state.offs.push(offPull);
       var offPullBad = ms.backend.onNotification("pull-progress", function (p) {
@@ -1958,6 +2025,17 @@
         toast("取回失败：" + (p.name || "文件"), true);
       });
       if (typeof offPullBad === "function") state.offs.push(offPullBad);
+      // 拖出窗口松手：后台解析完本机落点后回执，说明文件落到哪。
+      var offDragOut = ms.backend.onNotification("drag-out", function (p) {
+        if (!p) return;
+        if (p.ok) {
+          var dirName = p.dir ? String(p.dir).replace(/^.*[\\/]/, "") : "";
+          toast("已取回：" + (p.name || "文件") + (p.fallback ? "（存到接收目录）" : dirName ? "（存到 " + dirName + "）" : ""));
+        } else {
+          toast(p.message || "拖拽取回失败", true);
+        }
+      });
+      if (typeof offDragOut === "function") state.offs.push(offDragOut);
     } catch (e) {
       /* ignore */
     }

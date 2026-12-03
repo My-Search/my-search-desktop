@@ -41,7 +41,15 @@ export class PullReceiver {
     this.log = log || (() => {});
     this.dir = dir || receiveDir();
     this.active = new Map();
+    // 指定落点：reqId → 目标目录（只在本次取回生效，用完即删）。
+    this.dirs = new Map();
     this.chain = Promise.resolve();
+  }
+
+  /** 下一次取回落到哪个目录（拖拽松手在某个文件夹/桌面时用）。 */
+  expect(reqId, dir) {
+    const wanted = String(dir || "").trim();
+    if (reqId && wanted) this.dirs.set(reqId, wanted);
   }
 
   isPullMessage(t) {
@@ -78,8 +86,19 @@ export class PullReceiver {
       return;
     }
     try {
-      await mkdir(this.dir, { recursive: true });
-      const target = await uniquePath(this.dir, name);
+      const wanted = this.dirs.get(reqId);
+      this.dirs.delete(reqId);
+      let dir = this.dir;
+      if (wanted) {
+        try {
+          const st = await stat(wanted);
+          if (st.isDirectory()) dir = wanted;
+        } catch {
+          this.log("warn", `指定落点不可用，退回接收目录：${wanted}`);
+        }
+      }
+      await mkdir(dir, { recursive: true });
+      const target = await uniquePath(dir, name);
       const part = `${target}.lrpart`;
       const stream = createWriteStream(part);
       const entry = { reqId, name, size, received: 0, target, part, stream, closed: false, timer: null };
