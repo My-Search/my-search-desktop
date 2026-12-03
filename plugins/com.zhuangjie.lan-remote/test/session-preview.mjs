@@ -225,6 +225,17 @@ await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度�
 await waitFor("document.querySelector('.s-xfer').className.indexOf('done') >= 0");
 console.log("xfer done", await ev("document.querySelector('.s-xfer .p').textContent"));
 console.log("clipboard/files ok");
+
+// 留一张“拖拽遮罩 + 传输进度”的界面截图，方便肉眼回看。
+await ev("window.__emit('tauri://drag-enter', { paths: ['C:\\\\tmp\\\\设计稿.zip','C:\\\\tmp\\\\说明.pdf'] })");
+await ev("__handlers['file-progress']({ batchId: 'b2', index: 0, name: '设计稿.zip', size: 52428800, sent: 18350080, state: 'sending' })");
+await new Promise((r) => setTimeout(r, 400));
+const shotFiles = await S("Page.captureScreenshot", { format: "png" }, sessionId);
+await writeFile(
+  path.join(root, "test", "_shot-lan-remote-files.png"),
+  Buffer.from(shotFiles.result.data, "base64")
+);
+await ev("window.__emit('tauri://drag-leave', {})");
 // 会话结束自动关闭窗口回归：必须走 Tauri 的 plugin:window|close，
 // 不能退回 window.close()（Windows 上会留下黑色空窗口）。
 await ev("window.__sessionEnd({direction:'out',sessionId:'demo-session-001',reason:'被控端已断开'})");
