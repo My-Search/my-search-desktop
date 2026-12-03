@@ -303,6 +303,8 @@ export class RemoteSession extends EventEmitter {
           }
           // 剪贴板：对端主动推过来的文本。
           if (data.t === "clip") this.emit("clip", data);
+          // 对端确认「开始/停止回传剪贴板」，用来判断同步是否真的生效。
+          if (data.t === "clip-watch-ack") this.emit("clip-watch-ack", data);
           // 文件传输：ready/ack/done/error 交给上层状态机。
           if (data.t === "file-ready" || data.t === "file-ack" || data.t === "file-done" || data.t === "file-error") {
             this.emit("transfer", data);

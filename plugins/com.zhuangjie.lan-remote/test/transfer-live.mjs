@@ -248,6 +248,18 @@ try {
   const info = await B.call("remote.sessionInfo", { sessionId: sid2 });
   if (!info.result || info.result.clipboardSync !== true) throw new Error("sessionInfo 没有反映剪贴板同步状态");
   console.log("PASS 剪贴板同步已开启");
+  // 被控端要明确回执；没有回执就等于“显示开着但远端不会往回传”。
+  let acked = false;
+  for (let i = 0; i < 20; i += 1) {
+    const probe = await B.call("remote.sessionInfo", { sessionId: sid2 });
+    if (probe.result && probe.result.clipboardAck === true) {
+      acked = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  if (!acked) throw new Error("对端没有回执剪贴板同步，远端→本机方向会收不到内容");
+  console.log("PASS 对端回执剪贴板同步");
 
   const text1 = "LR-CLIP-" + randomBytes(4).toString("hex");
   await helper.clipSet(text1);

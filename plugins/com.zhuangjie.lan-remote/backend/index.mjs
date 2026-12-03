@@ -110,6 +110,7 @@ let clipTimer = null;
 let clipSeq = 0;
 let clipHash = "";
 let clipBusy = false;
+let clipFallbackAt = 0;
 
 /** 远端目录浏览：reqId -> 等待中的请求。 */
 const dirWaiters = new Map();
@@ -141,6 +142,7 @@ async function pushLocalClipboard() {
     if (hash === clipHash) return false;
     clipHash = hash;
     for (const out of targets) out.session.sendClipboard(text);
+    log("info", `已把本机剪贴板发给 ${targets.map((t) => t.peerName).join("、")}（${text.length} 字符）`);
     notify("clipboard", { direction: "out", chars: text.length, sessionId: targets[0].session.sessionId });
     return true;
   } catch (e) {
@@ -156,9 +158,21 @@ async function pollLocalClipboard() {
   if (!helperReady || clipBusy) return;
   if (!liveOuts().some((o) => o.clipSync)) return;
   try {
-    const seq = await helper.clipSeq();
-    if (!seq || seq === clipSeq) return;
-    clipSeq = seq;
+    let seq = 0;
+    try {
+      seq = await helper.clipSeq();
+    } catch {
+      /* 取不到序列号就退化成按内容比对 */
+    }
+    if (seq) {
+      if (seq === clipSeq) return;
+      clipSeq = seq;
+    } else {
+      // 序列号恒为 0 的环境：降频读取内容，别让同步变成“开着但永远不动”。
+      const now = Date.now();
+      if (now - clipFallbackAt < 2000) return;
+      clipFallbackAt = now;
+    }
     await pushLocalClipboard();
   } catch {
     /* 下一轮再试 */
@@ -301,6 +315,8 @@ function closeOut(out, reason) {
   const id = out.session.sessionId;
   if (outs.get(id) !== out) return false;
   outs.delete(id);
+  clearTimeout(out.clipAckTimer);
+  out.clipAckTimer = null;
   if (out.keyboardNative) {
     out.keyboardNative = false;
     keyboardHook.stop();
@@ -724,6 +740,13 @@ async function doConnect(params) {
   session.on("clip", (data) => {
     void applyRemoteClipboard(out, data?.text);
   });
+  session.on("clip-watch-ack", (data) => {
+    const on = data?.on === true;
+    out.clipAck = true;
+    clearTimeout(out.clipAckTimer);
+    out.clipAckTimer = null;
+    log("info", `对端确认剪贴板同步${on ? "已开启" : "已关闭"}`);
+  });
   session.on("fs-list", (data) => {
     const reqId = String(data?.reqId || "");
     const waiter = dirWaiters.get(reqId);
@@ -1123,6 +1146,7 @@ async function handle(id, method, params) {
         quality: out.session.quality,
         cursorOverlay: out.session.cursorOverlay === true,
         clipboardSync: out.clipSync === true,
+        clipboardAck: out.clipAck === true,
         receiveDir: receiveDir(),
         caps: out.session.caps,
         peerVersion: out.session.version || "",
@@ -1159,6 +1183,30 @@ async function handle(id, method, params) {
       }
       out.clipSync = on;
       out.session.sendClipboardWatch(on);
+      clearTimeout(out.clipAckTimer);
+      out.clipAckTimer = null;
+      out.clipAck = false;
+      if (on && out.session.supports("clip-ack")) {
+        // 对端会明确回执；长时间没回执说明这条链路没通，再补发一次并把结论写进日志。
+        let retried = false;
+        const arm = () => {
+          out.clipAckTimer = setTimeout(() => {
+            out.clipAckTimer = null;
+            if (out.clipSync !== true || out.clipAck === true) return;
+            if (!retried) {
+              retried = true;
+              out.session.sendClipboardWatch(true);
+              arm();
+              return;
+            }
+            log("warn", `对端 ${out.peerName} 未确认剪贴板同步，远端→本机方向可能收不到内容`);
+          }, 2500);
+          out.clipAckTimer.unref?.();
+        };
+        arm();
+      } else if (on) {
+        log("info", `剪贴板同步开启（对端 ${out.session.version || "未知版本"} 不回执，按已开启处理）`);
+      }
       if (on && helperReady) {
         // 对齐“当前已知内容”，避免一开同步就把本地剪贴板里很久以前的内容推过去。
         try {

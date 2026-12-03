@@ -321,7 +321,7 @@ export class ControlServer {
       // 而不是让剪贴板/文件传输静默失败。
       // 剪贴板还依赖原生组件：插件升级时如果 ms-remote-agent.exe 被占用没换掉，
       // 后台是新版但 exe 还是旧的，这里探一下就知道，别让查看器以为能同步。
-      const caps = ["files", "fs", "drop"];
+      const caps = ["files", "fs", "drop", "clip-ack"];
       try {
         await this.helper.clipSeq();
         caps.unshift("clip");
@@ -565,6 +565,7 @@ class IncomingSession {
     if (!this.clipWatch) {
       clearInterval(this.clipTimer);
       this.clipTimer = null;
+      this.sendJson({ t: "clip-watch-ack", on: false });
       return;
     }
     if (this.clipTimer) return;
@@ -574,6 +575,8 @@ class IncomingSession {
       } catch {
         /* ignore */
       }
+      // 明确回执：查看端据此判断同步是否真的生效（旧版本不会回这条）。
+      this.sendJson({ t: "clip-watch-ack", on: Boolean(this.clipWatch) });
     })();
     this.clipTimer = setInterval(() => {
       void this.pollClipboard();
@@ -584,9 +587,21 @@ class IncomingSession {
   async pollClipboard() {
     if (this.closed || !this.clipWatch) return;
     try {
-      const seq = await this.server.helper.clipSeq();
-      if (!seq || seq === this.clipSeq) return;
-      this.clipSeq = seq;
+      let seq = 0;
+      try {
+        seq = await this.server.helper.clipSeq();
+      } catch {
+        /* 取不到序列号就退化成按内容比对 */
+      }
+      // 序列号不可用（部分环境恒为 0）时不能直接放弃，否则“同步开着但永远不动”。
+      if (seq) {
+        if (seq === this.clipSeq) return;
+        this.clipSeq = seq;
+      } else {
+        const now = Date.now();
+        if (now - (this.clipFallbackAt || 0) < 2000) return;
+        this.clipFallbackAt = now;
+      }
       const got = await this.server.helper.clipGet(CLIP_LIMIT);
       const text = got.text || "";
       if (!text) return;
