@@ -236,13 +236,15 @@ const dropPoint = JSON.parse(
   await ev("(function(){var r=document.getElementById('s-stream').getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()")
 );
 await ev("window.__emit('tauri://drag-enter', { paths: ['C:\\\\tmp\\\\拖入.txt'] })");
-await waitFor("document.getElementById('s-drop').hidden === false");
-console.log("drop overlay", await ev("document.getElementById('s-drop-desc').textContent"));
+const dragHint = await ev("document.getElementById('s-foot-hint').textContent");
+console.log("drag hint", dragHint);
+if (dragHint.indexOf("松手即发送") < 0) throw new Error("拖拽时底栏没有给出落点提示");
+if (await ev("document.getElementById('s-drop') !== null")) throw new Error("拖拽遮罩应已删除，不能再挡画面");
 const beforeDrop = await ev("window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).length");
 await ev(`window.__emit('tauri://drag-over', { paths: ['C:\\\\tmp\\\\拖入.txt'], position: { x: ${dropPoint.x}, y: ${dropPoint.y} } })`);
 await ev(`window.__emit('tauri://drag-drop', { paths: ['C:\\\\tmp\\\\拖入.txt'], position: { x: ${dropPoint.x}, y: ${dropPoint.y} } })`);
 await waitFor(`window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).length > ${beforeDrop}`, 4000);
-await waitFor("document.getElementById('s-drop').hidden === true");
+await waitFor("document.getElementById('s-foot-hint').textContent.indexOf('Esc') >= 0");
 const sentByDrop = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).pop() || {}).params)");
 console.log("sendFiles via drop", sentByDrop);
 if (sentByDrop.indexOf("拖入.txt") < 0) throw new Error("拖入的文件路径没有传给后台: " + sentByDrop);
@@ -272,9 +274,12 @@ if ((await ev("document.querySelector('.s-xfer .p').textContent")) !== "40%") th
 await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度报告.pdf', size: 1000, sent: 1000, state: 'done', path: 'C:\\\\Users\\\\x\\\\Downloads\\\\局域网远控接收\\\\季度报告.pdf' })");
 await waitFor("document.querySelector('.s-xfer').className.indexOf('done') >= 0");
 console.log("xfer done", await ev("document.querySelector('.s-xfer .p').textContent"));
+// 完成后的卡片必须自动消失，不能一直挂在右下角。
+await waitFor("document.querySelectorAll('.s-xfer').length === 0", 8000);
+console.log("xfer auto hidden");
 console.log("clipboard/files ok");
 
-// 留一张“拖拽遮罩 + 传输进度”的界面截图，方便肉眼回看。
+// 留一张“拖拽提示 + 传输进度”的界面截图：没有遮罩，只在底栏给一句落点说明。
 await ev("window.__emit('tauri://drag-enter', { paths: ['C:\\\\tmp\\\\设计稿.zip','C:\\\\tmp\\\\说明.pdf'] })");
 await ev("__handlers['file-progress']({ batchId: 'b2', index: 0, name: '设计稿.zip', size: 52428800, sent: 18350080, state: 'sending' })");
 await new Promise((r) => setTimeout(r, 400));

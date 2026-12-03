@@ -1047,11 +1047,16 @@
 
   /* ---------- 拖拽发送文件 ---------- */
 
-  function showDrop(show, desc) {
-    var el = $("s-drop");
+  /**
+   * 拖拽期间只在底栏换一句提示，不再铺全屏遮罩：拖进远控窗口的手感要和
+   * 在本机资源管理器里拖一样——画面不被挡住，远端光标跟着手指走，
+   * 松手就落在光标下的文件夹里。
+   */
+  var FOOT_HINT = "点击画面后可直接操作对方桌面 · Esc 退出全屏";
+  function setDragHint(on) {
+    var el = $("s-foot-hint");
     if (!el) return;
-    el.hidden = !show;
-    if (desc && $("s-drop-desc")) $("s-drop-desc").textContent = desc;
+    el.textContent = on ? "松手即发送：落在文件夹上就存进该文件夹，否则存默认接收目录" : FOOT_HINT;
   }
 
   function sendFilesTo(paths, dir) {
@@ -1257,6 +1262,21 @@
       .join("");
   }
 
+  /**
+   * 收尾后的进度卡片自动消失：完成 4 秒、失败 12 秒（失败要留够阅读时间）。
+   * 同一个文件如果又开始了新一轮，先撤掉旧表，别把新的进度条提前收走。
+   */
+  function scheduleHide(row, ms) {
+    if (row.hideTimer) clearTimeout(row.hideTimer);
+    row.hideTimer = setTimeout(function () {
+      row.hideTimer = null;
+      if (view.transfers.get(row.key) !== row) return;
+      if (row.state === "sending") return;
+      view.transfers.delete(row.key);
+      renderTransfers();
+    }, ms);
+  }
+
   function onFileProgress(p) {
     var key = String(p.batchId || "") + "#" + String(p.index == null ? 0 : p.index);
     var row = view.transfers.get(key) || {
@@ -1266,6 +1286,10 @@
       sent: 0,
       state: "sending",
     };
+    if (row.hideTimer) {
+      clearTimeout(row.hideTimer);
+      row.hideTimer = null;
+    }
     if (p.name) row.name = p.name;
     if (p.size) row.size = Number(p.size) || row.size;
     if (typeof p.sent === "number") row.sent = p.sent;
@@ -1277,11 +1301,20 @@
     // 进度条只留最近 12 个，避免长时间会话越堆越多。
     if (view.transfers.size > 12) {
       var oldest = [...view.transfers.values()].sort(function (a, b) { return (a.at || 0) - (b.at || 0); })[0];
-      if (oldest) view.transfers.delete(oldest.key);
+      if (oldest) {
+        if (oldest.hideTimer) clearTimeout(oldest.hideTimer);
+        view.transfers.delete(oldest.key);
+      }
     }
     renderTransfers();
-    if (row.state === "done") toast("已存到 " + (dirOf(row.path) || "对方接收目录") + "：" + row.name);
-    if (row.state === "failed") toast("发送失败：" + row.name + "（" + (row.message || "未知错误") + "）", true);
+    if (row.state === "done") {
+      toast("已存到 " + (dirOf(row.path) || "对方接收目录") + "：" + row.name);
+      scheduleHide(row, 4000);
+    }
+    if (row.state === "failed") {
+      toast("发送失败：" + row.name + "（" + (row.message || "未知错误") + "）", true);
+      scheduleHide(row, 12000);
+    }
   }
 
   /**
@@ -1383,12 +1416,11 @@
   }
 
   function bindDragDrop() {
-    listenTauriEvent("tauri://drag-enter", function (p) {
-      var n = dropPaths(p).length;
-      showDrop(true, "松开鼠标，把 " + (n || "") + " 个文件发送到远端（松手位置就是保存位置）");
+    listenTauriEvent("tauri://drag-enter", function () {
+      setDragHint(true);
     });
     listenTauriEvent("tauri://drag-over", function (p) {
-      showDrop(true);
+      setDragHint(true);
       // 拖拽时让远端光标跟着动，被控端能直接看到文件会落在哪儿。
       var pt = dragNorm(p);
       if (pt) {
@@ -1398,10 +1430,10 @@
       }
     });
     listenTauriEvent("tauri://drag-leave", function () {
-      showDrop(false);
+      setDragHint(false);
     });
     listenTauriEvent("tauri://drag-drop", function (p) {
-      showDrop(false);
+      setDragHint(false);
       var paths = dropPaths(p);
       if (paths.length) handleDrop(paths, dragNorm(p));
     });
@@ -1410,18 +1442,18 @@
     window.addEventListener("dragover", function (e) {
       if (e.dataTransfer && [...e.dataTransfer.types].indexOf("Files") >= 0) {
         e.preventDefault();
-        showDrop(true, "松开鼠标，把文件发送到远端");
+        setDragHint(true);
       }
     });
     window.addEventListener("dragleave", function (e) {
-      if (!e.relatedTarget) showDrop(false);
+      if (!e.relatedTarget) setDragHint(false);
     });
     window.addEventListener("drop", function (e) {
       if (!e.dataTransfer) return;
       var files = e.dataTransfer.files;
       if (!files || !files.length) return;
       e.preventDefault();
-      showDrop(false);
+      setDragHint(false);
       toast("这个窗口拿不到拖入文件的真实路径，请点「发送文件」选择（" + files.length + " 个）", true);
     });
   }
@@ -1986,6 +2018,7 @@
       clearTimeout(view.closeTimer);
       state.moveTimer = null;
       state.pendingMove = null;
+      view.transfers.forEach(function (r) { if (r && r.hideTimer) clearTimeout(r.hideTimer); });
       abortStream(state);
       releaseObjectUrl();
       stopFallback(state);

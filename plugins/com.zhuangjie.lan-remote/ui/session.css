@@ -270,28 +270,7 @@
 }
 .s-toast.bad { background: rgba(120, 30, 42, .96); border-color: rgba(255, 99, 117, .35); }
 
-/* ---------- 拖拽发送文件 ---------- */
-.s-drop {
-  position: absolute; inset: 10px; z-index: 18;
-  display: flex; align-items: center; justify-content: center;
-  border: 2px dashed color-mix(in srgb, var(--s-ok) 55%, transparent);
-  border-radius: 12px;
-  background: rgba(10, 18, 32, .62);
-  backdrop-filter: blur(2px);
-  pointer-events: none;
-}
-.s-drop[hidden] { display: none; }
-.s-drop-card {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 18px 26px; border-radius: 12px;
-  background: rgba(20, 28, 44, .92);
-  border: 1px solid var(--s-line);
-  text-align: center;
-}
-.s-drop-card svg { width: 26px; height: 26px; color: var(--s-ok); }
-.s-drop-card strong { font-size: 12px; color: #eaf1ff; font-weight: 600; }
-.s-drop-card span { font-size: 10px; color: var(--s-muted); }
-
+/* ---------- 文件传输进度（右下角，不遮画面） ---------- */
 .s-transfers {
   position: absolute; right: 14px; bottom: 14px; z-index: 19;
   width: 300px; max-height: 46%;
