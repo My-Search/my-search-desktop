@@ -105,9 +105,24 @@ const fpsBack = await B.call("remote.setQuality", { quality: "hd", fps: 60 });
 console.log("fps back", fpsBack.result || fpsBack);
 if (!fpsBack.result || !fpsBack.result.ok || Number(fpsBack.result.quality.fps) !== 60) throw new Error("切回 60fps 失败");
 
+/* 键盘预热：会话一建立钩子进程就该装好待命（--idle，只装钩子不吞键）。 */
+let prepared = false;
+for (let i = 0; i < 30; i += 1) {
+  const st = await B.call("status");
+  if (st.result && st.result.keyboardPrepared) { prepared = true; break; }
+  await new Promise((r) => setTimeout(r, 100));
+}
+if (!prepared) throw new Error("键盘钩子没有随会话建立预热");
+const stPre = await B.call("status");
+if (stPre.result.keyboardCapture) throw new Error("预热阶段不应吞键");
+console.log("keyboard prewarmed, capturing =", stPre.result.keyboardCapture);
+
+const tKbMark = Date.now();
 const kbStart = await B.call("remote.keyboardCaptureStart", {});
-console.log("keyboardCaptureStart", kbStart.result || kbStart);
+const kbWarmMs = Date.now() - tKbMark;
+console.log("keyboardCaptureStart", kbStart.result || kbStart, `${kbWarmMs}ms`);
 if (!kbStart.result || !kbStart.result.ok) throw new Error("键盘接管启动失败");
+if (kbWarmMs > 400) throw new Error(`预热后接管仍然慢: ${kbWarmMs}ms`);
 const stKb = await B.call("status");
 console.log("keyboardCapture status", stKb.result && stKb.result.keyboardCapture);
 if (!stKb.result || !stKb.result.keyboardCapture) throw new Error("键盘接管状态未置位");
@@ -115,6 +130,12 @@ const kbStop = await B.call("remote.keyboardCaptureStop", {});
 console.log("keyboardCaptureStop", kbStop.result || kbStop);
 const stKb2 = await B.call("status");
 if (!stKb2.result || stKb2.result.keyboardCapture) throw new Error("键盘接管状态未复位");
+if (!stKb2.result.keyboardPrepared) throw new Error("普通释放不该杀掉预热好的钩子进程");
+const kbDispose = await B.call("remote.keyboardCaptureStop", { dispose: true });
+const stKb3 = await B.call("status");
+if (!kbDispose.result || !kbDispose.result.ok) throw new Error("键盘钩子 dispose 失败");
+if (!stKb3.result || stKb3.result.keyboardPrepared) throw new Error("dispose 后钩子进程仍存活");
+console.log("keyboard dispose ok");
 
 /* 键盘租约：窗口不再续租时，后台必须自己释放钩子，不能一直吞本机按键 */
 const kbLease = await B.call("remote.keyboardCaptureStart", {});

@@ -379,6 +379,8 @@ function closeOut(out, reason) {
     keyboardHook.stop();
     notify("keyboard-capture", { active: false });
   }
+  // 没有任何远控会话了就把钩子进程一起收掉；只释放接管会留一个空转进程。
+  if (!outs.size) keyboardHook.dispose();
   void out.hub?.stop();
   notify("session-end", {
     direction: "out",
@@ -520,7 +522,9 @@ function status() {
     version: PLUGIN_VERSION,
     device: { id: cfg.deviceId, name: cfg.deviceName, addresses: addresses(), os: OS },
     captureQuality: publicQuality(cfg.captureQuality, cfg.captureFps),
-    keyboardCapture: keyboardHook.active,
+    keyboardCapture: keyboardHook.capturingNow,
+    // 钩子进程是否已预热（装好钩子待命）。预热后接管/释放只是一次管道写入。
+    keyboardPrepared: keyboardHook.active,
     control: publicControl(cfg),
     service: {
       enabled: cfg.serviceEnabled,
@@ -892,6 +896,11 @@ async function doConnect(params) {
   const urls = await hub.start();
   out.urls = urls;
   outs.set(session.sessionId, out);
+  // 会话一建立就预热键盘钩子（--idle，只装钩子不吞键），把 spawn+装钩子的
+  // 几百毫秒提前铺掉；窗口聚焦时下发 on 即可瞬时接管。
+  void keyboardHook.prepare().then((r) => {
+    if (!r.ok) log("debug", `键盘钩子预热失败: ${r.message || r.code || ""}`);
+  });
   session.attach({
     onFrame: (frame) => hub.setFrame(frame),
     onClose: (reason) => {
@@ -1497,7 +1506,7 @@ async function handle(id, method, params) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
       }
-      if (!out.keyboardNative || !keyboardHook.active) {
+      if (!out.keyboardNative || !keyboardHook.capturingNow) {
         const r = await keyboardHook.start((key) => {
           if (!sessionLive(out.session) || !out.keyboardNative) return;
           out.session.sendInput({ t: "key", vk: Number(key.vk) || 0, down: Boolean(key.down) });
@@ -1531,6 +1540,19 @@ async function handle(id, method, params) {
 
     case "remote.keyboardCaptureStop": {
       const idParam = String(params?.sessionId ?? "");
+      // dispose=true 表示会话窗口正在关闭：连钩子进程一起收掉，不看当前持有者。
+      // 否则只释放接管，进程留着，切回窗口时能瞬时再接管。
+      if (params?.dispose === true) {
+        keyboardHook.dispose();
+        for (const other of outs.values()) {
+          other.keyboardNative = false;
+          other.keyboardRenewAt = 0;
+        }
+        notify("keyboard-capture", { active: false });
+        notifyStatus();
+        result(id, { ok: true, active: false });
+        return;
+      }
       // 已经切到别的标签时，旧标签迟到的 stop 不能把新标签刚接管的钩子误杀。
       const holder = [...outs.values()].find((o) => o.keyboardNative);
       if (idParam && holder && holder.session.sessionId !== idParam) {
@@ -1703,6 +1725,7 @@ async function shutdown(reason) {
       }
     }
     outs.clear();
+    keyboardHook.dispose();
     await stopServices();
     if (helper) await helper.stop();
   } catch (e) {

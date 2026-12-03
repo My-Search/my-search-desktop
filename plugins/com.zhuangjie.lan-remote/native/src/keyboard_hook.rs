@@ -4,9 +4,18 @@
 //! 这是独立进程、独立协议：stdout 只输出一行一个 JSON，不参与正常抓屏 helper 的
 //! 二进制帧协议。父进程结束（任务管理器/断开远控）时进程被终止，钩子随进程释放，
 //! 本地键盘立即恢复。
+//!
+//! 两种启动方式：
+//!   - `--keyboard-hook`：装好钩子就立即吞键（老行为）；
+//!   - `--keyboard-hook --idle`：先装钩子但**放行**所有按键，等 stdin 收到 `on`
+//!     才开始吞。这样「接管/释放」只是一次管道写入，不再每次重新 spawn 进程、
+//!     重新装钩子——远控窗口一聚焦就能立刻接管，切走后也能立刻把键盘还给本机。
+//!
+//! stdin 命令（一行一条）：`on` / `off` / `exit`；管道关闭（父进程没了）直接退出。
 
 use serde_json::json;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::thread;
 
@@ -26,11 +35,18 @@ struct KeyEvent {
 
 static TX: OnceLock<mpsc::SyncSender<KeyEvent>> = OnceLock::new();
 
+/// 是否吞键。false 时钩子只旁路，按键照常进入本机应用。
+static CAPTURING: AtomicBool = AtomicBool::new(true);
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let msg = wparam as u32;
         if msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP {
+            // 未接管：放行，本机照常响应（窗口不在前台时绝不该把按键送去远控）。
+            if !CAPTURING.load(Ordering::Relaxed) {
+                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+            }
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let event = KeyEvent {
                 vk: kb.vkCode,
@@ -57,10 +73,13 @@ fn send_event(value: serde_json::Value) {
 
 /// 返回进程退出码。安装失败时 stdout 会有一条 `{"event":"error"}`。
 pub fn run() -> i32 {
+    // --idle：装钩子但先放行，等 `on` 命令再接管。
+    let idle = std::env::args().any(|a| a == "--idle");
+    let _ = CAPTURING.swap(!idle, Ordering::Relaxed);
+
     let (tx, rx) = mpsc::sync_channel::<KeyEvent>(256);
     let _ = TX.set(tx);
     thread::spawn(move || {
-        let mut out = io::stdout().lock();
         while let Ok(k) = rx.recv() {
             let line = json!({
                 "event": "key",
@@ -70,6 +89,8 @@ pub fn run() -> i32 {
                 "extended": k.extended
             })
             .to_string();
+            // 每行单独取一次 stdout 锁：常驻持锁会让 stdin 线程的 ack 永远写不出去。
+            let mut out = io::stdout().lock();
             if writeln!(out, "{line}").is_err() {
                 break;
             }
@@ -89,17 +110,34 @@ pub fn run() -> i32 {
             return 1;
         }
 
-        send_event(json!({ "event": "ready" }));
+        send_event(json!({ "event": "ready", "capturing": CAPTURING.load(Ordering::Relaxed) }));
 
         // 父进程（插件后台）崩溃/被结束时，stdin 管道会关闭。这里必须主动退出，
         // 否则钩子进程会残留并继续吞掉整台机器的键盘，用户只能去任务管理器杀进程。
         thread::spawn(move || {
-            let mut stdin = io::stdin();
-            let mut buf = [0u8; 1];
+            let stdin = io::stdin();
+            // 整个循环复用同一个锁：每次重新 lock 会把缓冲里多读到的命令行丢掉。
+            let mut lock = stdin.lock();
+            let mut line = String::new();
             loop {
-                match stdin.read(&mut buf) {
+                line.clear();
+                match lock.read_line(&mut line) {
                     Ok(0) | Err(_) => std::process::exit(0),
-                    Ok(_) => {}
+                    Ok(_) => {
+                        match line.trim() {
+                            "on" => {
+                                CAPTURING.store(true, Ordering::Relaxed);
+                                send_event(json!({ "event": "capture", "capturing": true }));
+                            }
+                            "off" => {
+                                CAPTURING.store(false, Ordering::Relaxed);
+                                send_event(json!({ "event": "capture", "capturing": false }));
+                            }
+                            "exit" => std::process::exit(0),
+                            // 空行/未知命令忽略：保持当前状态。
+                            _ => {}
+                        }
+                    }
                 }
             }
         });

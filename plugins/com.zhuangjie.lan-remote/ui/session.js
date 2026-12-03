@@ -951,7 +951,7 @@
     }
   }
 
-  /** 每 500ms 校正一次焦点：DOM blur 不触发时也能把键盘还给本机。 */
+  /** 每 250ms 校正一次焦点：DOM blur 不触发时也能尽快把键盘还给本机。 */
   async function checkFocus() {
     if (!tabs.size) return;
     var focused = await nativeFocused();
@@ -975,7 +975,7 @@
 
   function startFocusWatch() {
     if (view.focusTimer) return;
-    view.focusTimer = setInterval(function () { void checkFocus(); }, 500);
+    view.focusTimer = setInterval(function () { void checkFocus(); }, 250);
   }
 
   function onWindowFocus() {
@@ -2132,8 +2132,11 @@
         /* ignore */
       }
       view.tauriListeners = [];
-      // 关闭会话窗口等同于断开全部远控；一次 RPC 收掉所有标签（含键盘钩子）。
-      void call("remote.keyboardCaptureStop", { sessionId: state.info && state.info.sessionId }).catch(function () { /* ignore */ });
+      // 关闭会话窗口等同于断开全部远控；一次 RPC 收掉所有标签（含键盘钩子进程）。
+      void call("remote.keyboardCaptureStop", {
+        sessionId: state.info && state.info.sessionId,
+        dispose: true,
+      }).catch(function () { /* ignore */ });
       void call("remote.disconnectAll", {}).catch(function () { /* ignore */ });
     }, { once: true });
   }
@@ -2162,14 +2165,18 @@
     view.pollTimer = setInterval(function () {
       if (!state.ended) void loadInfo(true);
     }, 4000);
-    state.focused = document.hasFocus();
-    if (state.focused) void startKeyboardCapture(true);
+    // 先问原生窗口焦点再接管：会话窗口若是被后台拉起/没有前置，绝不能把键盘吞进远控。
+    async function settleFocus() {
+      var focused = await nativeFocused();
+      if (focused === null) focused = document.hasFocus();
+      if (document.hidden) focused = false;
+      state.focused = focused;
+      if (!state.ended && focused) void startKeyboardCapture(true);
+    }
+    await settleFocus();
     // 原生焦点轮询：DOM blur 在 WebView2/iframe 里可能不触发，不能让键盘钩子留在后台。
     startFocusWatch();
-    setTimeout(function () {
-      state.focused = document.hasFocus();
-      if (!state.ended && state.focused) void startKeyboardCapture(true);
-    }, 350);
+    setTimeout(function () { void settleFocus(); }, 150);
   }
 
   void boot();
