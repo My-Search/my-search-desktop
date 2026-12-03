@@ -31,12 +31,14 @@ import {
   setFixedPassword,
 } from "./config.mjs";
 import { connectRemote, RemoteSession } from "./client.mjs";
+import { CLIP_TEXT_LIMIT, decodeClipImage, describeImage, encodeClipImage, hashBytes, hashText } from "./clip.mjs";
 import { Discovery, externalIPv4Interfaces } from "./discovery.mjs";
 import { Helper } from "./helper.mjs";
 import { KeyboardHook } from "./keyboard-hook.mjs";
 import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS, CAPTURE_FPS_OPTIONS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
+import { PullReceiver } from "./pull.mjs";
 import { receiveDir, startFileBatch } from "./transfer.mjs";
 
 import { PLUGIN_VERSION } from "./version.mjs";
@@ -103,8 +105,6 @@ const VIEWER_ALIVE_GRACE_MS = 12000;
 const KEYBOARD_RENEW_GRACE_MS = 6000;
 
 /* ---------------- 剪贴板同步 ---------------- */
-/** 同步的文本上限（字符）：太大就不是“剪贴板”了，而且会拖慢加密通道。 */
-const CLIP_LIMIT = 256 * 1024;
 const CLIP_POLL_MS = 800;
 let clipTimer = null;
 let clipSeq = 0;
@@ -117,13 +117,9 @@ const dirWaiters = new Map();
 const E_PEER_OLD = "E_PEER_OLD";
 const PEER_OLD_MESSAGE = `对端版本较旧，不支持这个功能；请把两端都升级到 ${PLUGIN_VERSION} 或更新版本`;
 
-function hashText(text) {
-  return createHash("sha1").update(String(text ?? ""), "utf8").digest("hex");
-}
-
 /**
  * 把本机剪贴板推给所有打开了同步的会话。
- * 只在内容真的变了才发；和自己刚写入的内容一致就不发（防止两端来回弹）。
+ * 文本和图片都同步；只在内容真的变了才发，和自己刚写入的内容一致就不发（防止两端来回弹）。
  */
 async function pushLocalClipboard() {
   if (!helperReady || clipBusy) return false;
@@ -131,20 +127,35 @@ async function pushLocalClipboard() {
   if (!targets.length) return false;
   clipBusy = true;
   try {
-    const got = await helper.clipGet(CLIP_LIMIT);
-    const text = got.text || "";
-    if (got.seq) clipSeq = got.seq;
-    if (!text) {
-      clipHash = "";
-      return false;
+    const kind = await helper.clipKind();
+    if (kind.seq) clipSeq = kind.seq;
+    // 有文本就先发文本：从 Word/网页复制带格式内容时，文本比“整页截图”更有用。
+    if (kind.text) {
+      const got = await helper.clipGet(CLIP_TEXT_LIMIT);
+      const text = got.text || "";
+      if (!text) return false;
+      const hash = hashText(text);
+      if (hash === clipHash) return false;
+      clipHash = hash;
+      for (const out of targets) out.session.sendClipboard(text);
+      log("info", `已把本机剪贴板发给 ${targets.map((t) => t.peerName).join("、")}（${text.length} 字符）`);
+      notify("clipboard", { direction: "out", chars: text.length, sessionId: targets[0].session.sessionId });
+      return true;
     }
-    const hash = hashText(text);
-    if (hash === clipHash) return false;
-    clipHash = hash;
-    for (const out of targets) out.session.sendClipboard(text);
-    log("info", `已把本机剪贴板发给 ${targets.map((t) => t.peerName).join("、")}（${text.length} 字符）`);
-    notify("clipboard", { direction: "out", chars: text.length, sessionId: targets[0].session.sessionId });
-    return true;
+    if (kind.image) {
+      const img = await helper.clipGetImage();
+      const hash = `i:${hashBytes(img.dib)}`;
+      if (hash === clipHash) return false;
+      const payload = encodeClipImage(img.dib, img.w, img.h);
+      clipHash = hash;
+      for (const out of targets) out.session.sendClipboardImage(payload);
+      const desc = describeImage(img.w, img.h, img.dib.length);
+      log("info", `已把本机剪贴板图片发给 ${targets.map((t) => t.peerName).join("、")}（${desc}）`);
+      notify("clipboard", { direction: "out", image: true, w: img.w, h: img.h, sessionId: targets[0].session.sessionId });
+      return true;
+    }
+    clipHash = "";
+    return false;
   } catch (e) {
     log("debug", `读取本机剪贴板失败: ${e?.message || e}`);
     return false;
@@ -153,7 +164,7 @@ async function pushLocalClipboard() {
   }
 }
 
-/** 轮询本机剪贴板：先用序列号判断有没有变，变了才去读文本。 */
+/** 轮询本机剪贴板：先用序列号判断有没有变，变了才去读内容。 */
 async function pollLocalClipboard() {
   if (!helperReady || clipBusy) return;
   if (!liveOuts().some((o) => o.clipSync)) return;
@@ -187,10 +198,55 @@ function ensureClipTimer() {
   clipTimer.unref?.();
 }
 
-/** 对端推来的剪贴板：写进本机剪贴板，并把指纹记下来避免回弹。 */
-async function applyRemoteClipboard(out, text) {
-  const value = String(text ?? "");
-  if (!value || !helperReady) return;
+/** 打开同步时给当前剪贴板记个指纹，避免刚打开就把旧内容再推一遍。 */
+async function primeLocalClipHash() {
+  try {
+    const kind = await helper.clipKind();
+    if (kind.seq) clipSeq = kind.seq;
+    if (kind.text) {
+      const got = await helper.clipGet(CLIP_TEXT_LIMIT);
+      clipHash = got.text ? hashText(got.text) : "";
+      return;
+    }
+    if (kind.image) {
+      const img = await helper.clipGetImage();
+      clipHash = `i:${hashBytes(img.dib)}`;
+      return;
+    }
+    clipHash = "";
+  } catch {
+    clipHash = "";
+  }
+}
+
+/** 对端推来的剪贴板（文本或图片）：写进本机剪贴板，并把指纹记下来避免回弹。 */
+async function applyRemoteClipboard(out, data) {
+  if (!helperReady || !data) return;
+  if (data.kind === "image" || data.dib) {
+    try {
+      const img = decodeClipImage(data);
+      const hash = `i:${hashBytes(img.dib)}`;
+      if (hash === clipHash) return;
+      await helper.clipSetImage(img.dib);
+      clipHash = hash;
+      clipSeq = await helper.clipSeq();
+      const desc = describeImage(img.w, img.h, img.dib.length);
+      notify("clipboard", {
+        direction: "in",
+        image: true,
+        w: img.w,
+        h: img.h,
+        sessionId: out.session.sessionId,
+        peerName: out.peerName,
+      });
+      log("info", `已接收 ${out.peerName} 的剪贴板图片（${desc}）`);
+    } catch (e) {
+      log("warn", `写入剪贴板图片失败: ${e?.message || e}`);
+    }
+    return;
+  }
+  const value = String(data.text ?? "");
+  if (!value) return;
   const hash = hashText(value);
   if (hash === clipHash) return;
   try {
@@ -317,6 +373,7 @@ function closeOut(out, reason) {
   outs.delete(id);
   clearTimeout(out.clipAckTimer);
   out.clipAckTimer = null;
+  out.pull?.dispose();
   if (out.keyboardNative) {
     out.keyboardNative = false;
     keyboardHook.stop();
@@ -738,7 +795,7 @@ async function doConnect(params) {
   });
   session.on("warn", (m) => log("warn", m));
   session.on("clip", (data) => {
-    void applyRemoteClipboard(out, data?.text);
+    void applyRemoteClipboard(out, data || {});
   });
   session.on("clip-watch-ack", (data) => {
     const on = data?.on === true;
@@ -764,6 +821,18 @@ async function doConnect(params) {
     clearTimeout(waiter.timer);
     waiter.resolve(data);
   });
+  session.on("item-at", (data) => {
+    const reqId = String(data?.reqId || "");
+    const waiter = dirWaiters.get(reqId);
+    if (!waiter) return;
+    dirWaiters.delete(reqId);
+    clearTimeout(waiter.timer);
+    waiter.resolve(data);
+  });
+  // 反向取回的分块（远端 → 本机），由 PullReceiver 落盘。
+  session.on("pull", (data) => {
+    if (out.pull) out.pull.handle(session, data);
+  });
 
   // 先占位，保证 hub 的回调里能按 session 找到自己这一路。
   const out = {
@@ -781,7 +850,10 @@ async function doConnect(params) {
     keyboardRenewAt: 0,
     // 这一路是否打开了剪贴板同步（双向：本机↔对端）。
     clipSync: false,
+    // 反向取回（远端 → 本机）：每路会话一个接收器，落盘到本机接收目录。
+    pull: null,
   };
+  out.pull = new PullReceiver({ notify, log, dir: receiveDir() });
 
   const hub = new SessionHub({
     onInput: (data) => {
@@ -1209,12 +1281,7 @@ async function handle(id, method, params) {
       }
       if (on && helperReady) {
         // 对齐“当前已知内容”，避免一开同步就把本地剪贴板里很久以前的内容推过去。
-        try {
-          clipSeq = await helper.clipSeq();
-          clipHash = hashText((await helper.clipGet(CLIP_LIMIT)).text || "");
-        } catch {
-          /* 读不到就等下一轮变化 */
-        }
+        await primeLocalClipHash();
         if (params?.force === true) await pushLocalClipboard();
         ensureClipTimer();
       }
@@ -1327,6 +1394,74 @@ async function handle(id, method, params) {
       } catch (e) {
         result(id, { ok: false, code: e?.code || "E_DROP", message: e?.message || "无法解析落点" });
       }
+      return;
+    }
+
+    // 取回文件第一步：光标下面那个远端条目的完整路径。
+    case "remote.pickAt": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      if (!out.session.supports("drop")) {
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      const reqId = randomBytes(6).toString("hex");
+      const wait = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          dirWaiters.delete(reqId);
+          reject(Object.assign(new Error("对方没有响应落点解析"), { code: "E_PEER_TIMEOUT" }));
+        }, 9000);
+        timer.unref?.();
+        dirWaiters.set(reqId, { resolve, reject, timer });
+      });
+      if (!out.session.sendItemAt(reqId, params?.nx, params?.ny)) {
+        const w = dirWaiters.get(reqId);
+        if (w) clearTimeout(w.timer);
+        dirWaiters.delete(reqId);
+        result(id, { ok: false, code: "E_SESSION_CLOSED", message: "控制通道已断开" });
+        return;
+      }
+      try {
+        const info = await wait;
+        result(id, {
+          ok: info.ok === true,
+          path: String(info.path || ""),
+          isDir: info.isDir === true,
+          dir: String(info.dir || ""),
+          point: info.point || null,
+        });
+      } catch (e) {
+        result(id, { ok: false, code: e?.code || "E_PICK", message: e?.message || "无法解析光标下的文件" });
+      }
+      return;
+    }
+
+    // 取回文件第二步：请对端把这个文件回传过来（分块落在本机接收目录）。
+    case "remote.pull": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      if (!out.session.supports("drop")) {
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      const target = String(params?.path || "").trim();
+      if (!target) {
+        result(id, { ok: false, code: "E_BAD_PATH", message: "缺少要取回的文件路径" });
+        return;
+      }
+      const reqId = randomBytes(6).toString("hex");
+      if (!out.session.sendPull(reqId, target)) {
+        result(id, { ok: false, code: "E_SESSION_CLOSED", message: "控制通道已断开" });
+        return;
+      }
+      log("info", `开始从 ${out.peerName} 取回文件：${target}`);
+      result(id, { ok: true, reqId });
       return;
     }
 

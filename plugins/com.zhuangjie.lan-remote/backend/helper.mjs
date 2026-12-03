@@ -186,6 +186,30 @@ export class Helper extends EventEmitter {
     return await this.call("clipboard.set", { text: String(text ?? "") }, 6000);
   }
 
+  /** 剪贴板里现在有文本/图片：轮询先用它判断，避免每次都搬位图。 */
+  async clipKind() {
+    const r = await this.call("clipboard.kind", {}, 3000);
+    return {
+      text: r?.text === true,
+      image: r?.image === true,
+      seq: Number(r?.seq) || 0,
+    };
+  }
+
+  /** 读剪贴板位图：CF_DIB 原始字节（不转码，交回上层压缩后传输）。 */
+  async clipGetImage() {
+    const r = await this.call("clipboard.getImage", {}, 12000);
+    const dib = Buffer.from(String(r?.dib ?? ""), "base64");
+    if (!dib.length) throw new Error("剪贴板位图为空");
+    return { dib, w: Number(r?.w) || 0, h: Number(r?.h) || 0, seq: Number(r?.seq) || 0 };
+  }
+
+  /** 把 CF_DIB 原始字节写进剪贴板。 */
+  async clipSetImage(dib) {
+    const buf = Buffer.isBuffer(dib) ? dib : Buffer.from(dib || []);
+    return await this.call("clipboard.setImage", { dib: buf.toString("base64") }, 12000);
+  }
+
   async stop() {
     const proc = this.proc;
     if (!proc) return;

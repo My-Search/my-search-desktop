@@ -123,6 +123,27 @@ function sha1(buf) {
   return createHash("sha1").update(buf).digest("hex");
 }
 
+/** 造一张 32 位 BI_RGB 的 DIB，用来测图片剪贴板（不引任何图像库）。 */
+function makeDib(w, h, [r, g, b]) {
+  const stride = w * 4;
+  const buf = Buffer.alloc(40 + stride * h);
+  buf.writeUInt32LE(40, 0);
+  buf.writeInt32LE(w, 4);
+  buf.writeInt32LE(h, 8);
+  buf.writeUInt16LE(1, 12);
+  buf.writeUInt16LE(32, 14);
+  buf.writeUInt32LE(0, 16);
+  buf.writeUInt32LE(stride * h, 20);
+  for (let i = 0; i < w * h; i += 1) {
+    const o = 40 + i * 4;
+    buf[o] = b;
+    buf[o + 1] = g;
+    buf[o + 2] = r;
+    buf[o + 3] = 255;
+  }
+  return buf;
+}
+
 async function waitFor(fn, timeout = 8000, step = 120) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
@@ -226,6 +247,30 @@ try {
   }
   console.log("PASS 落点解析", drop.result.ok ? drop.result.dir : "(未命中文件夹，回落到选择器)");
 
+  /* -------- 反向取回（远端 → 本机） -------- */
+  const pick = await B.call("remote.pickAt", { sessionId: sid, nx: 0.5, ny: 0.5 }, 20000);
+  if (!pick.result || typeof pick.result.ok !== "boolean") {
+    throw new Error("光标取件没有返回结果: " + JSON.stringify(pick.result));
+  }
+  const pullSrc = path.join(srcDir, "lr-pull-src.bin");
+  const pullPayload = randomBytes(300 * 1024 + 11);
+  writeFileSync(pullSrc, pullPayload);
+  const pull = await B.call("remote.pull", { sessionId: sid, path: pullSrc });
+  if (!pull.result || !pull.result.ok) throw new Error("取回请求被拒绝: " + JSON.stringify(pull.result));
+  const pulled = await B.waitNote("pull-done", (p) => p && p.name === "lr-pull-src.bin", 30000);
+  if (!pulled.path || !existsSync(pulled.path)) throw new Error("取回的文件没有落盘: " + JSON.stringify(pulled));
+  if (sha1(await readFile(pulled.path)) !== sha1(pullPayload)) throw new Error("取回的文件内容不一致");
+  console.log("PASS 远端文件取回", pulled.path);
+  await unlink(pulled.path).catch(() => {});
+  {
+    const dir = path.dirname(pulled.path);
+    try {
+      if (existsSync(dir) && readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+
   /* ---------------- 剪贴板 ---------------- */
   helper = new Helper(() => {});
   await helper.start();
@@ -286,6 +331,17 @@ try {
     throw new Error(`剪贴板出现回声循环: A +${afterA2 - beforeA}, B +${afterB2 - beforeB}`);
   }
   console.log("PASS 无回声循环", `A+${afterA2 - beforeA}`, `B+${afterB2 - beforeB}`);
+
+  /* -------- 剪贴板图片 -------- */
+  const dib = makeDib(64, 48, [32, 128, 224]);
+  await helper.clipSetImage(dib);
+  const imgOut = await A.waitNote("clipboard", (p) => p && p.image === true, 15000);
+  await B.waitNote("clipboard", (p) => p && p.direction === "in" && p.image === true, 15000);
+  const backImg = await helper.clipGetImage();
+  if (backImg.w !== 64 || backImg.h !== 48) {
+    throw new Error(`剪贴板图片尺寸不对: ${backImg.w}×${backImg.h}`);
+  }
+  console.log("PASS 剪贴板图片双向", `${imgOut.w}×${imgOut.h}`, `${(dib.length / 1024).toFixed(0)} KB`);
 
   await B.call("remote.disconnectAll", {});
 } catch (e) {

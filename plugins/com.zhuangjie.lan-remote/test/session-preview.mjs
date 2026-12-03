@@ -72,6 +72,11 @@ var ms = {
         if (window.__dropMiss) return Promise.resolve({ ok: false, dir: "" });
         return Promise.resolve({ ok: true, dir: "D:\\远端目标\\截图" });
       }
+      if (method === "remote.pickAt") {
+        if (window.__pickMiss) return Promise.resolve({ ok: false, path: "" });
+        return Promise.resolve({ ok: true, path: "D:\\远端\\资料\\季度报告.pdf", isDir: false, dir: "D:\\远端\\资料" });
+      }
+      if (method === "remote.pull") return Promise.resolve({ ok: true, reqId: "pull-1" });
       if (method === "remote.listDir") {
         var p = (params && params.path) || "C:\\Users\\x\\Downloads\\局域网远控接收";
         return Promise.resolve({
@@ -265,6 +270,29 @@ if (sentByMiss.indexOf("桌面.txt") < 0) throw new Error("落点失败后文件
 if (sentByMiss.indexOf("远端目标") >= 0) throw new Error("落点失败时不该沿用上一次目录: " + sentByMiss);
 if (!(await ev("document.getElementById('s-pick').hidden"))) throw new Error("落点失败不应弹出模态框");
 await ev("window.__dropMiss = false");
+
+/* ---------- 拖拽取回：按住远端文件拖到画面底部松手 ---------- */
+if (!(await ev("document.getElementById('s-pull-zone') !== null"))) throw new Error("缺少拖拽取回的落点提示");
+if (!(await ev("document.getElementById('s-pull-zone').hidden"))) throw new Error("取回提示应默认隐藏");
+const stageBox = JSON.parse(
+  await ev("(function(){var r=document.getElementById('s-stage').getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),top:Math.round(r.top+r.height*0.3),bottom:Math.round(r.bottom)});})()")
+);
+await ev(
+  `(function(){var s=document.getElementById('s-stage');` +
+    `s.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,clientX:${stageBox.x},clientY:${stageBox.top},button:0}));` +
+    `s.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:${stageBox.x},clientY:${stageBox.bottom - 30},button:0}));})()`
+);
+await waitFor("document.getElementById('s-pull-zone').hidden === false");
+const zoneBox = JSON.parse(
+  await ev("(function(){var r=document.getElementById('s-pull-zone').getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()")
+);
+console.log("pull zone shown");
+await ev(`document.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,clientX:${zoneBox.x},clientY:${zoneBox.y},button:0}))`);
+await waitFor("window.__callLog.some(function (c) { return c.method === 'remote.pull'; })", 4000);
+const pulled = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.pull'; }).pop() || {}).params)");
+console.log("pull via drag", pulled);
+if (pulled.indexOf("季度报告.pdf") < 0) throw new Error("拖拽取回没有把文件路径发给后台: " + pulled);
+if (!(await ev("document.getElementById('s-pull-zone').hidden"))) throw new Error("松手后取回提示没有收起");
 
 // 进度面板：sending 显示百分比，done 显示完成。
 await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度报告.pdf', size: 1000, sent: 400, state: 'sending' })");

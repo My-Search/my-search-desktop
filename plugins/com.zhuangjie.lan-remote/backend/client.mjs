@@ -311,8 +311,13 @@ export class RemoteSession extends EventEmitter {
           }
           // 远端目录浏览（选择上传位置）。
           if (data.t === "fs-list") this.emit("fs-list", data);
-          // 远端落点解析（拖拽保存目录）。
+          // 远端落点解析（拖拽保存目录 / 取回文件）。
           if (data.t === "drop-target") this.emit("drop-target", data);
+          if (data.t === "item-at") this.emit("item-at", data);
+          // 反向取回：远端把文件切成块推过来。
+          if (data.t === "pull-begin" || data.t === "pull-chunk" || data.t === "pull-end" || data.t === "pull-error") {
+            this.emit("pull", data);
+          }
         }
       }
     } catch (e) {
@@ -340,7 +345,13 @@ export class RemoteSession extends EventEmitter {
 
   /** 推一段剪贴板纯文本到对端。 */
   sendClipboard(text) {
-    return this.sendInput({ t: "clip", text: String(text ?? "") });
+    return this.sendInput({ t: "clip", kind: "text", text: String(text ?? "") });
+  }
+
+  /** 推一张剪贴板图片（CF_DIB + deflate）到对端。 */
+  sendClipboardImage(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    return this.sendInput({ t: "clip", ...p, kind: "image" });
   }
 
   /** 让对端开始/停止把它的剪贴板变化回传。 */
@@ -356,6 +367,16 @@ export class RemoteSession extends EventEmitter {
   /** 请求对端解析拖拽落点（归一化坐标 -> 目标文件夹）。 */
   sendDropTarget(reqId, nx, ny) {
     return this.sendInput({ t: "drop-target", reqId: String(reqId || ""), nx: Number(nx) || 0, ny: Number(ny) || 0 });
+  }
+
+  /** 请求对端解析“光标下面那个条目”的完整路径（取回文件用）。 */
+  sendItemAt(reqId, nx, ny) {
+    return this.sendInput({ t: "item-at", reqId: String(reqId || ""), nx: Number(nx) || 0, ny: Number(ny) || 0 });
+  }
+
+  /** 请对端把某个文件回传给我（远端 → 本机）。 */
+  sendPull(reqId, path) {
+    return this.sendInput({ t: "pull", reqId: String(reqId || ""), path: String(path || "") });
   }
 
   supports(cap) {

@@ -291,6 +291,38 @@ fn main() {
                     Err(e) => fail(&writer, id, e),
                 }
             }
+            // 剪贴板里现在有文本还是图片：轮询先问这个，避免每次都搬大块位图。
+            "clipboard.kind" => {
+                let (has_text, has_image) = clipboard::kind();
+                ok(
+                    &writer,
+                    id,
+                    json!({ "seq": clipboard::seq(), "text": has_text, "image": has_image }),
+                )
+            }
+            "clipboard.getImage" => match clipboard::get_image() {
+                Ok((dib, w, h)) => ok(
+                    &writer,
+                    id,
+                    json!({
+                        "dib": base64::engine::general_purpose::STANDARD.encode(dib),
+                        "w": w,
+                        "h": h,
+                        "seq": clipboard::seq(),
+                    }),
+                ),
+                Err(e) => fail(&writer, id, e),
+            },
+            "clipboard.setImage" => {
+                let data = params.get("dib").and_then(|v| v.as_str()).unwrap_or("");
+                match base64::engine::general_purpose::STANDARD.decode(data) {
+                    Ok(bytes) => match clipboard::set_image(&bytes) {
+                        Ok(()) => ok(&writer, id, json!({ "ok": true, "seq": clipboard::seq() })),
+                        Err(e) => fail(&writer, id, e),
+                    },
+                    Err(e) => fail(&writer, id, format!("base64 解码失败: {e}")),
+                }
+            }
             "vault.protect" => {
                 let data = params.get("data").and_then(|v| v.as_str()).unwrap_or("");
                 match base64::engine::general_purpose::STANDARD.decode(data) {

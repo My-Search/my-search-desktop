@@ -66,6 +66,12 @@
       lastDir: "",
       /** 选择远端保存位置的弹窗状态：{ paths, path, info } */
       picker: null,
+      /** 按下点（取回文件时要知道“拖的是哪一个图标”）：{ nx, ny, x, y } */
+      press: null,
+      /** 拖拽取回状态：是否已经滑到底部取回区、是否已消费这次松手。 */
+      pullZone: false,
+      pullConsumed: false,
+      pullBusy: false,
     };
   }
 
@@ -984,6 +990,13 @@
     hideCursor();
     void stopKeyboardCapture(true);
     releaseAllKeys();
+    // 拖拽取回时窗口失焦收不到 mouseup：补一次抬起，别让远端鼠标一直按着。
+    if (state.press && !state.ended) {
+      var press = state.press;
+      state.press = null;
+      showPullZone(false);
+      postInput({ t: "mouse", action: "up", button: "left", nx: press.nx, ny: press.ny });
+    }
   }
 
   /* ---------- 剪贴板同步 ----------
@@ -1003,8 +1016,8 @@
       btn.title = old
         ? "剪贴板同步不可用：" + peerOldText()
         : on
-          ? "剪贴板同步已开启：两边复制的文本互通；点击关闭"
-          : "点击开启剪贴板同步：复制的文本会送去对方";
+          ? "剪贴板同步已开启：两边复制的文本和图片互通；点击关闭"
+          : "点击开启剪贴板同步：复制的文本和图片会送去对方";
     }
     if (text) {
       text.textContent = on
@@ -1505,6 +1518,12 @@
     updateCursor(e);
     var p = normPoint(e);
     if (!p) return;
+    // 按住拖动时，滑到画面底部就露出“松手取回本机”的落点提示。
+    if (state.press && !state.pullZone && p.ny > 0.74) {
+      var dx = e.clientX - state.press.x;
+      var dy = e.clientY - state.press.y;
+      if (dx * dx + dy * dy > 24 * 24) showPullZone(true);
+    }
     sendMove(p.nx, p.ny);
   }
 
@@ -1514,6 +1533,8 @@
     // 宿主主窗口/工具栏按钮上，按键被本地吃掉，对方收不到。
     focusStage();
     var p = normPoint(e);
+    state.press = p ? { nx: p.nx, ny: p.ny, x: e.clientX, y: e.clientY } : null;
+    showPullZone(false);
     // down 本身就带坐标，native 端会先移动再按下，不再额外发一条 move，
     // 避免 move 与 down 两个请求在慢链路上乱序。
     postInput({ t: "mouse", action: "down", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
@@ -1522,11 +1543,67 @@
 
   function onMouseUp(e) {
     if (state.ended) return;
-    focusStage();
-    var p = normPoint(e);
-    postInput({ t: "mouse", action: "up", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
+    // 真正的抬起统一在 document 上处理：松手可能落在画面外的“取回”区。
     e.preventDefault();
   }
+
+  function showPullZone(show) {
+    var zone = $("s-pull-zone");
+    if (!zone) return;
+    state.pullZone = show === true;
+    zone.hidden = !state.pullZone;
+  }
+
+  /** 把远端按下点下面那个文件拉回本机（远端 Explorer 里的拖拽已被取消）。 */
+  function pullRemoteAt(press) {
+    var sid = state.info && state.info.sessionId;
+    if (!sid || state.ended) return;
+    if (state.pullBusy) return;
+    state.pullBusy = true;
+    call("remote.pickAt", { sessionId: sid, nx: press.nx, ny: press.ny })
+      .then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.message) || "光标下面不是资源管理器里的文件");
+        if (r.isDir) throw new Error("只能取回文件：文件夹请先在远端压缩成一个包");
+        var name = String(r.path || "").split(/[\\/]/).pop() || r.path;
+        return call("remote.pull", { sessionId: sid, path: r.path }).then(function (res) {
+          if (!res || !res.ok) throw new Error((res && res.message) || "对方没有开始回传");
+          toast("开始取回：" + name);
+        });
+      })
+      .catch(function (e) {
+        toast((e && e.message) || "取回失败", true);
+      })
+      .then(function () {
+        state.pullBusy = false;
+      });
+  }
+
+  /** 松手统一入口：落在取回区 = 取回文件，否则就是普通的鼠标抬起。 */
+  function onDocMouseUp(e) {
+    if (state.ended) return;
+    var press = state.press;
+    var zoneHit = false;
+    if (press && state.pullZone) {
+      var zone = $("s-pull-zone");
+      if (zone) {
+        var r = zone.getBoundingClientRect();
+        zoneHit = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      }
+    }
+    state.press = null;
+    showPullZone(false);
+    if (zoneHit && press) {
+      // 先在按下点松开：取消远端资源管理器里的拖拽，避免它把文件丢到别处。
+      postInput({ t: "mouse", action: "up", button: "left", nx: press.nx, ny: press.ny });
+      pullRemoteAt(press);
+      e.preventDefault();
+      return;
+    }
+    var p = normPoint(e);
+    postInput({ t: "mouse", action: "up", button: mouseButton(e.button), nx: p ? p.nx : 0, ny: p ? p.ny : 0 });
+  }
+
+  /** 窗口失焦时的补抬起已经并进 onWindowBlur（键盘释放那段），这里不再重复定义。 */
 
   function onWheel(e) {
     if (state.ended) return;
@@ -1857,7 +1934,11 @@
       var offClip = ms.backend.onNotification("clipboard", function (p) {
         if (!p) return;
         if (p.direction === "in") {
-          toast("已接收对方的剪贴板（" + (p.chars || 0) + " 字符）");
+          toast(
+            p.image
+              ? "已接收对方的剪贴板图片" + (p.w && p.h ? "（" + p.w + "×" + p.h + "）" : "")
+              : "已接收对方的剪贴板（" + (p.chars || 0) + " 字符）"
+          );
         }
       });
       if (typeof offClip === "function") state.offs.push(offClip);
@@ -1866,6 +1947,17 @@
         onFileProgress(p);
       });
       if (typeof offFile === "function") state.offs.push(offFile);
+      // 反向取回：远端 → 本机，完成后提示保存位置。
+      var offPull = ms.backend.onNotification("pull-done", function (p) {
+        if (!p) return;
+        toast("已取回：" + (p.name || "文件") + (p.path ? "（已存到接收目录）" : ""));
+      });
+      if (typeof offPull === "function") state.offs.push(offPull);
+      var offPullBad = ms.backend.onNotification("pull-progress", function (p) {
+        if (!p || p.state !== "failed") return;
+        toast("取回失败：" + (p.name || "文件"), true);
+      });
+      if (typeof offPullBad === "function") state.offs.push(offPullBad);
     } catch (e) {
       /* ignore */
     }
@@ -1930,6 +2022,8 @@
 
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("keyup", onKeyUp, true);
+    // 松手可能落在画面外的“取回本机”区，抬起统一在 document 上收。
+    document.addEventListener("mouseup", onDocMouseUp);
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("fullscreenchange", updateFullscreenButton);
 

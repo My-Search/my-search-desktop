@@ -28,14 +28,14 @@ import {
   encodeMessage,
   parseJsonMessage,
 } from "./wire.mjs";
-import { dropDirAt } from "./droptarget.mjs";
+import { dropDirAt, itemAt } from "./droptarget.mjs";
 import { FileReceiver, listDirs } from "./transfer.mjs";
+import { streamFileToViewer } from "./pull.mjs";
+import { CLIP_TEXT_LIMIT, decodeClipImage, describeImage, encodeClipImage, hashBytes } from "./clip.mjs";
 import { PLUGIN_VERSION } from "./version.mjs";
 
 const FAIL_WINDOW_MS = 60 * 1000;
 const FAIL_LIMIT = 6;
-/** 剪贴板同步的文本上限（字符）。超过就截断，避免一条消息把加密通道撑爆。 */
-const CLIP_LIMIT = 256 * 1024;
 /** 被控端剪贴板轮询间隔。 */
 const CLIP_POLL_MS = 900;
 
@@ -43,7 +43,6 @@ const CLIP_POLL_MS = 900;
 function hashText(text) {
   return createHash("sha1").update(String(text ?? ""), "utf8").digest("hex");
 }
-
 export class ControlServer {
   constructor({ getConfig, getScreen, getHelperReady, helper, notify, audit, log }) {
     this.getConfig = getConfig;
@@ -321,10 +320,17 @@ export class ControlServer {
       // 而不是让剪贴板/文件传输静默失败。
       // 剪贴板还依赖原生组件：插件升级时如果 ms-remote-agent.exe 被占用没换掉，
       // 后台是新版但 exe 还是旧的，这里探一下就知道，别让查看器以为能同步。
-      const caps = ["files", "fs", "drop", "clip-ack"];
+      const caps = ["files", "fs", "drop", "pull", "clip-ack"];
       try {
         await this.helper.clipSeq();
         caps.unshift("clip");
+        // 图片同步依赖新版原生组件（clipboard.kind/getImage/setImage）。
+        try {
+          await this.helper.clipKind();
+          caps.push("clip-image");
+        } catch {
+          this.log("warn", "原生组件不支持图片剪贴板，本次只同步文本");
+        }
       } catch {
         this.log("warn", "原生组件不支持剪贴板，本次不声明 clip 能力（多半是 ms-remote-agent.exe 没更新）");
       }
@@ -450,6 +456,9 @@ class IncomingSession {
     this.clipSeq = 0;
     this.clipHash = "";
     this.files = new FileReceiver({ notify: this.server.notify, log: this.log });
+    // 反向取回：查看器拉文件时，逐块等它回 pull-ack 再发下一块。
+    this.pullWaiters = new Map();
+    this.pullBusy = false;
   }
 
   attach() {
@@ -489,7 +498,7 @@ class IncomingSession {
         } else if (data.t === "display") {
           void this.applyDisplay(data.id);
         } else if (data.t === "clip") {
-          void this.applyClipboard(data.text);
+          void this.applyClipboard(data);
         } else if (data.t === "clip-watch") {
           this.setClipboardWatch(data.on === true);
         } else if (this.files.isFileMessage(data.t)) {
@@ -498,6 +507,14 @@ class IncomingSession {
           void this.replyDirs(data);
         } else if (data.t === "drop-target") {
           void this.replyDropTarget(data);
+        } else if (data.t === "item-at") {
+          void this.replyItemAt(data);
+        } else if (data.t === "pull") {
+          void this.pullFile(data);
+        } else if (data.t === "pull-ack") {
+          this.settlePullAck(data.reqId, Number(data.seq) || 0);
+        } else if (data.t === "pull-done") {
+          this.log(data.ok === true ? "info" : "warn", `查看器${data.ok === true ? "已收下" : "没能收下"}取回的文件${data.path ? "：" + data.path : ""}`);
         } else if (data.t === "bye") {
           this.close("对方主动断开");
         }
@@ -542,11 +559,105 @@ class IncomingSession {
     }
   }
 
+  /** 取回文件：解析光标下面那个条目的完整路径（文件或文件夹）。 */
+  async replyItemAt(data) {
+    const reqId = String(data.reqId || "");
+    if (!reqId) return;
+    try {
+      const r = await itemAt(Number(data.nx), Number(data.ny), this.display);
+      this.sendJson({
+        t: "item-at",
+        reqId,
+        ok: r.ok === true,
+        path: r.path || "",
+        isDir: r.isDir === true,
+        dir: r.dir || "",
+        point: { x: r.x, y: r.y },
+      });
+    } catch (e) {
+      this.sendJson({ t: "item-at", reqId, ok: false, message: e?.message || "无法解析落点" });
+    }
+  }
+
+  /* ---------------- 反向取回（远端 → 本机） ---------------- */
+
+  async pullFile(data) {
+    const reqId = String(data.reqId || "");
+    if (this.closed || !reqId) return;
+    if (this.pullBusy) {
+      this.sendJson({ t: "pull-error", reqId, message: "上一条取回还没结束" });
+      return;
+    }
+    this.pullBusy = true;
+    try {
+      const info = await streamFileToViewer({
+        path: data.path,
+        reqId,
+        send: (msg) => this.sendJson(msg),
+        waitAck: (seq) => this.waitPullAck(reqId, seq),
+        log: this.log,
+      });
+      this.server.log("info", `已回传文件给查看器：${info.name}（${(info.size / 1024 / 1024).toFixed(1)} MB）`);
+    } catch (e) {
+      this.sendJson({ t: "pull-error", reqId, message: e?.message || "取回失败" });
+      this.server.log("warn", `回传文件失败: ${e?.message || e}`);
+    } finally {
+      this.pullBusy = false;
+      for (const [, w] of this.pullWaiters) w.reject(new Error("取回结束"));
+      this.pullWaiters.clear();
+    }
+  }
+
+  waitPullAck(reqId, seq) {
+    return new Promise((resolve, reject) => {
+      const key = `${reqId}:${seq}`;
+      const timer = setTimeout(() => {
+        this.pullWaiters.delete(key);
+        reject(new Error("对端确认超时"));
+      }, 20000);
+      timer.unref?.();
+      this.pullWaiters.set(key, {
+        resolve: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+    });
+  }
+
+  settlePullAck(reqId, seq) {
+    const key = `${String(reqId)}:${Number(seq) || 0}`;
+    const w = this.pullWaiters.get(key);
+    if (!w) return;
+    this.pullWaiters.delete(key);
+    w.resolve();
+  }
+
   /* ---------------- 剪贴板同步 ---------------- */
 
-  async applyClipboard(text) {
+  async applyClipboard(data) {
     if (this.closed) return;
-    const value = typeof text === "string" ? text : "";
+    const payload = data && typeof data === "object" ? data : { text: data };
+    // 图片：还原成 CF_DIB 原始字节再写系统剪贴板。
+    if (payload.kind === "image" || payload.dib) {
+      try {
+        const img = decodeClipImage(payload);
+        this.clipHash = `i:${hashBytes(img.dib)}`;
+        await this.server.helper.clipSetImage(img.dib);
+        this.clipSeq = await this.server.helper.clipSeq();
+        const desc = describeImage(img.w, img.h, img.dib.length);
+        this.server.log("info", `剪贴板图片已更新（${desc}，来自查看器）`);
+        this.server.notify("clipboard", { direction: "in", image: true, w: img.w, h: img.h });
+      } catch (e) {
+        this.server.log("warn", `写入剪贴板图片失败: ${e?.message || e}`);
+      }
+      return;
+    }
+    const value = typeof payload.text === "string" ? payload.text : "";
     if (!value) return;
     this.clipHash = hashText(value);
     try {
@@ -602,15 +713,33 @@ class IncomingSession {
         if (now - (this.clipFallbackAt || 0) < 2000) return;
         this.clipFallbackAt = now;
       }
-      const got = await this.server.helper.clipGet(CLIP_LIMIT);
-      const text = got.text || "";
-      if (!text) return;
-      const hash = hashText(text);
-      // 和自己刚写给系统剪贴板的内容一样就不回传，避免两端来回弹。
-      if (hash === this.clipHash) return;
-      this.clipHash = hash;
-      this.sendJson({ t: "clip", text });
-      this.server.notify("clipboard", { direction: "out", chars: text.length });
+      const kind = await this.server.helper.clipKind();
+      // 文本优先：带格式复制时文本比整页截图更有用。
+      if (kind.text) {
+        const got = await this.server.helper.clipGet(CLIP_TEXT_LIMIT);
+        const text = got.text || "";
+        if (!text) return;
+        const hash = hashText(text);
+        // 和自己刚写给系统剪贴板的内容一样就不回传，避免两端来回弹。
+        if (hash === this.clipHash) return;
+        this.clipHash = hash;
+        this.sendJson({ t: "clip", kind: "text", text });
+        this.server.notify("clipboard", { direction: "out", chars: text.length });
+        return;
+      }
+      if (kind.image) {
+        const img = await this.server.helper.clipGetImage();
+        const hash = `i:${hashBytes(img.dib)}`;
+        if (hash === this.clipHash) return;
+        const payload = encodeClipImage(img.dib, img.w, img.h);
+        this.clipHash = hash;
+        this.sendJson({ t: "clip", ...payload });
+        const desc = describeImage(img.w, img.h, img.dib.length);
+        this.server.log("info", `把剪贴板图片回传给查看器（${desc}）`);
+        this.server.notify("clipboard", { direction: "out", image: true, w: img.w, h: img.h });
+        return;
+      }
+      this.clipHash = "";
     } catch (e) {
       this.server.log("debug", `读取剪贴板失败: ${e?.message || e}`);
     }
@@ -753,6 +882,9 @@ class IncomingSession {
     this.closed = true;
     clearInterval(this.clipTimer);
     this.clipTimer = null;
+    // 反向取回还在等查看器确认的块：直接失败，别让发送协程挂在超时上。
+    for (const [, w] of this.pullWaiters || []) w.reject(new Error("会话已结束"));
+    (this.pullWaiters || new Map()).clear();
     try {
       this.files.dispose();
     } catch {
