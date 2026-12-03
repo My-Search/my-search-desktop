@@ -252,13 +252,16 @@ if (!(await ev("window.__callLog.some(function (c) { return c.method === 'remote
   throw new Error("拖拽落点没有向后台请求解析");
 }
 
-// 落点解析不到（桌面/别的程序）→ 回落到选择器，让用户指定远端目录。
+// 落点解析不到（桌面/别的程序）→ 不弹任何模态框，直接存默认接收目录，只给一条说明。
 await ev("window.__dropMiss = true");
+const beforeMiss = await ev("window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).length");
 await ev(`window.__emit('tauri://drag-drop', { paths: ['C:\\\\tmp\\\\桌面.txt'], position: { x: ${dropPoint.x}, y: ${dropPoint.y} } })`);
-await waitFor("document.getElementById('s-pick').hidden === false", 4000);
-console.log("picker fallback", await ev("document.getElementById('s-pick-summary').textContent"));
-await ev("document.getElementById('s-pick-cancel').click()");
-await waitFor("document.getElementById('s-pick').hidden === true");
+await waitFor(`window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).length > ${beforeMiss}`, 6000);
+const sentByMiss = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).pop() || {}).params)");
+console.log("sendFiles after miss", sentByMiss);
+if (sentByMiss.indexOf("桌面.txt") < 0) throw new Error("落点失败后文件没有发出去: " + sentByMiss);
+if (sentByMiss.indexOf("远端目标") >= 0) throw new Error("落点失败时不该沿用上一次目录: " + sentByMiss);
+if (!(await ev("document.getElementById('s-pick').hidden"))) throw new Error("落点失败不应弹出模态框");
 await ev("window.__dropMiss = false");
 
 // 进度面板：sending 显示百分比，done 显示完成。

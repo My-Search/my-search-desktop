@@ -59,6 +59,8 @@
       /** 对端能力（1.0.20 及更早没有这个字段，视为全不支持）。 */
       caps: [],
       peerVersion: "",
+      clipError: "",
+      clipToastAt: 0,
       receiveDir: "",
       /** 本次会话里上一次选定的远端目录，作为选择器的默认值。 */
       lastDir: "",
@@ -137,8 +139,8 @@
   function peerOldText() {
     var v = state.peerVersion;
     return v
-      ? "对方是 v" + v + "，需要两台机器都升级到 1.0.21"
-      : "对方版本较旧（1.0.20 或更早），需要两台机器都升级到 1.0.21";
+      ? "对方是 v" + v + "，需要两台机器都升级最新版"
+      : "对方版本较旧（1.0.20 或更早），需要两台机器都升级最新版";
   }
 
   function esc(v) {
@@ -457,8 +459,9 @@
     state.peerVersion = String(info.peerVersion || "");
     if (info.receiveDir) state.receiveDir = String(info.receiveDir);
     if (!supports("clip")) {
+      // 只是当前对端不支持，不改变用户“要同步”的意愿：
+      // 对方升级/重连后 applyInfo 会自动把它开起来。
       state.clipSync = false;
-      clipWanted = false;
     }
     if (!state.cursorOverlay) $("s-cursor").hidden = true;
     if ($("s-quality")) $("s-quality").value = state.quality;
@@ -469,8 +472,8 @@
       tab.peerName = info.peerName || tab.peerName;
       syncTabs();
     }
-    // 后台重启/重连后同步状态可能丢：意愿还开着就补开一次。
-    if (clipWanted && !state.clipSync && !state.ended) void syncClipboard(true, true);
+    // 后台重启/重连后同步状态可能丢：意愿还开着、对端也支持就补开一次。
+    if (clipWanted && supports("clip") && !state.clipSync && !state.ended) void syncClipboard(true, true);
   }
 
   function releaseObjectUrl() {
@@ -991,19 +994,27 @@
   function renderClipState() {
     var btn = $("s-clip-btn");
     var text = $("s-clip-text");
-      var on = state.clipSync === true;
-      if (btn) {
-        var old = !supports("clip");
-        btn.classList.toggle("on", on);
-        btn.classList.toggle("old", old);
-        btn.disabled = old;
-        btn.title = old
-          ? "剪贴板同步不可用：" + peerOldText()
-          : on
-            ? "剪贴板同步中：两边复制的文本互通；点击关闭"
-            : "点击开启剪贴板同步：复制的文本会送去对方";
-      }
-      if (text) text.textContent = on ? "剪贴板同步中" : state.info && !supports("clip") ? "剪贴板·需升级对端" : "剪贴板";
+    var on = state.clipSync === true;
+    if (btn) {
+      var old = Boolean(state.info) && !supports("clip");
+      btn.classList.toggle("on", on);
+      btn.classList.toggle("old", old);
+      // 不禁用：点一下会弹出“对方版本较旧”的明确提示，比一个点不动的灰按钮好。
+      btn.title = old
+        ? "剪贴板同步不可用：" + peerOldText()
+        : on
+          ? "剪贴板同步中：两边复制的文本互通；点击关闭"
+          : "点击开启剪贴板同步：复制的文本会送去对方";
+    }
+    if (text) {
+      text.textContent = on
+        ? "剪贴板同步中"
+        : old
+          ? "剪贴板·需升级对端"
+          : state.clipError
+            ? "剪贴板·未连上"
+            : "剪贴板";
+    }
   }
 
   function syncClipboard(on, quiet) {
@@ -1020,10 +1031,16 @@
         return true;
       })
       .catch(function (e) {
-        clipWanted = false;
+        // 失败不丢掉“想开”的意愿：对端升级或重连后 applyInfo 会自动再试一次。
+        // 但启动时的静默重试不能把原因吞掉，否则看起来就是“默认没开”。
         state.clipSync = false;
+        state.clipError = e && e.message ? e.message : String(e || "未知原因");
         renderClipState();
-        if (!quiet) toast("剪贴板同步失败：" + (e && e.message ? e.message : e), true);
+        var now = Date.now();
+        if (!quiet || !state.clipToastAt || now - state.clipToastAt > 60000) {
+          state.clipToastAt = now;
+          toast("剪贴板同步没开起来：" + state.clipError, true);
+        }
         return false;
       });
   }
@@ -1056,7 +1073,7 @@
     call("remote.sendFiles", { sessionId: sid, paths: list, dir: target })
       .then(function (r) {
         if (!r || !r.ok) throw new Error((r && r.message) || "发送文件失败");
-        toast("正在发送 " + r.count + " 个文件到 " + (r.dir || target || "远端") + "…");
+        toast("正在发送 " + r.count + " 个文件到 " + (r.dir || "对方的接收文件夹") + "…");
       })
       .catch(function (e) {
         toast("发送文件失败：" + (e && e.message ? e.message : e), true);
@@ -1071,6 +1088,12 @@
     return i >= 0 ? s.slice(i + 1) : s;
   }
 
+  function dirOf(p) {
+    var s = String(p || "");
+    var i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
+    return i > 0 ? s.slice(0, i) : "";
+  }
+
   function pickerSessionId() {
     return activeId || (state.info && state.info.sessionId) || "";
   }
@@ -1083,6 +1106,8 @@
     }
     state.picker = { paths: list, path: state.lastDir || state.receiveDir || "", info: null };
     $("s-pick").hidden = false;
+    // 右下角只有一个浮层：选目录时先把传输面板收起来，避免两块叠在一起。
+    if ($("s-transfers")) $("s-transfers").hidden = true;
     $("s-pick-path").value = state.picker.path;
     $("s-pick-hint").textContent = "默认保存到 " + (state.receiveDir || "下载\\局域网远控接收");
     $("s-pick-summary").textContent =
@@ -1152,6 +1177,7 @@
     state.picker = null;
     var el = $("s-pick");
     if (el) el.hidden = true;
+    renderTransfers();
   }
 
   function confirmPicker() {
@@ -1201,6 +1227,11 @@
   function renderTransfers() {
     var box = $("s-transfers");
     if (!box) return;
+    // 选目录浮层优先占右下角，进度等它关掉再显示。
+    if (state.picker) {
+      box.hidden = true;
+      return;
+    }
     var rows = [...view.transfers.values()];
     if (!rows.length) {
       box.hidden = true;
@@ -1240,6 +1271,7 @@
     if (typeof p.sent === "number") row.sent = p.sent;
     if (p.state) row.state = p.state;
     if (p.message) row.message = p.message;
+    if (p.path) row.path = String(p.path);
     row.at = Date.now();
     view.transfers.set(key, row);
     // 进度条只留最近 12 个，避免长时间会话越堆越多。
@@ -1248,7 +1280,7 @@
       if (oldest) view.transfers.delete(oldest.key);
     }
     renderTransfers();
-    if (row.state === "done") toast("已发送到对方：" + row.name);
+    if (row.state === "done") toast("已存到 " + (dirOf(row.path) || "对方接收目录") + "：" + row.name);
     if (row.state === "failed") toast("发送失败：" + row.name + "（" + (row.message || "未知错误") + "）", true);
   }
 
@@ -1318,9 +1350,9 @@
   }
 
   /**
-   * 松手：
-   * 1) 有落点 + 对端支持 drop → 先问“这个位置下面是哪个文件夹”，直接存进去；
-   * 2) 解析不到（桌面/别的程序/旧版本）→ 打开远端目录选择器，默认接收文件夹。
+   * 松手：不弹任何模态框，直接发。
+   * 1) 有落点 + 对端支持 drop → 问“这个位置下面是哪个文件夹”，存进去；
+   * 2) 落点不是文件夹 / 旧对端 → 存默认接收目录，用 toast 说明落到了哪。
    */
   function handleDrop(paths, point) {
     var list = (Array.isArray(paths) ? paths : []).map(String).filter(Boolean);
@@ -1331,7 +1363,7 @@
     }
     var sid = pickerSessionId();
     if (!point || !sid || !supports("drop")) {
-      openPicker(list);
+      sendFilesTo(list, "");
       return;
     }
     toast("正在确认远端落点…");
@@ -1341,10 +1373,12 @@
           sendFilesTo(list, r.dir);
           return;
         }
-        openPicker(list);
+        toast("落点不在文件夹上，改存到默认接收目录");
+        sendFilesTo(list, "");
       })
-      .catch(function () {
-        openPicker(list);
+      .catch(function (e) {
+        toast("落点没解析出来（" + (e && e.message ? e.message : e) + "），改存到默认接收目录");
+        sendFilesTo(list, "");
       });
   }
 
@@ -1836,9 +1870,7 @@
       if (!btn) return;
       loadPicker(btn.getAttribute("data-path") || "");
     });
-    modal.addEventListener("click", function (e) {
-      if (e.target === modal) closePicker();
-    });
+    // 紧凑浮层没有全屏遮罩，不需要“点空白关闭”；用右上角 × 或取消。
   }
 
   function bind() {

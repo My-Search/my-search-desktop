@@ -114,7 +114,7 @@ let clipBusy = false;
 /** 远端目录浏览：reqId -> 等待中的请求。 */
 const dirWaiters = new Map();
 const E_PEER_OLD = "E_PEER_OLD";
-const PEER_OLD_MESSAGE = "对方版本较旧，不支持这个功能；请把两端都升级到 1.0.21";
+const PEER_OLD_MESSAGE = `对端版本较旧，不支持这个功能；请把两端都升级到 ${PLUGIN_VERSION} 或更新版本`;
 
 function hashText(text) {
   return createHash("sha1").update(String(text ?? ""), "utf8").digest("hex");
@@ -1198,7 +1198,8 @@ async function handle(id, method, params) {
           onProgress: (p) => notify("file-progress", { sessionId: out.session.sessionId, ...p }),
         });
         log("info", `开始发送 ${r.count} 个文件到 ${out.peerName}${dir ? `（${dir}）` : ""}`);
-        result(id, { ok: true, ...r, dir: dir || receiveDir(), receiveDir: receiveDir() });
+        // dir 为空表示按对端默认接收目录落盘；这里不能拿本机 receiveDir 冒充对端路径。
+        result(id, { ok: true, ...r, dir, receiveDir: receiveDir() });
       } catch (e) {
         result(id, { ok: false, code: e?.code || "E_FILE", message: e?.message || "发送文件失败" });
       }

@@ -15,6 +15,8 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $x = ${x}
 $y = ${y}
 $dir = ''
+$win = ''
+$sub = ''
 $shell = New-Object -ComObject Shell.Application
 foreach ($w in @($shell.Windows())) {
   $l = 0; $t = 0; $wd = 0; $ht = 0
@@ -23,9 +25,30 @@ foreach ($w in @($shell.Windows())) {
   if ($x -lt $l -or $x -gt ($l + $wd) -or $y -lt $t -or $y -gt ($t + $ht)) { continue }
   $p = ''
   try { $p = [string]$w.Document.Folder.Self.Path } catch { $p = '' }
-  if ($p) { $dir = $p }
+  if ($p) { $dir = $p; try { $win = [string]$w.LocationName } catch { $win = '' } }
 }
-if ($dir) { [pscustomobject]@{ ok = $true; dir = $dir } | ConvertTo-Json -Compress } else { '{"ok":false,"dir":""}' }
+# 光标正压着某个文件夹图标时，按 UI Automation 读它的名字，拼成子目录。
+# 拿不到/不是文件夹就忽略，回落到窗口当前目录。
+if ($dir) {
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $pt = New-Object System.Windows.Point([double]$x, [double]$y)
+    $el = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+    if ($el) {
+      $ct = [string]$el.Current.ControlType.ProgrammaticName
+      $nm = [string]$el.Current.Name
+      if ($nm -and ($ct -eq 'ControlType.ListItem' -or $ct -eq 'ControlType.TreeItem')) {
+        $cand = Join-Path $dir $nm
+        if (Test-Path -LiteralPath $cand -PathType Container) { $sub = $nm; $dir = $cand }
+      }
+    }
+  } catch {}
+}
+if ($dir) {
+  [pscustomobject]@{ ok = $true; dir = $dir; window = $win; sub = $sub } | ConvertTo-Json -Compress
+} else {
+  '{"ok":false,"dir":""}'
+}
 `;
 
 /**
@@ -55,9 +78,17 @@ export function dropDirAt(nx, ny, display) {
         const last = lines.length ? lines[lines.length - 1] : "";
         try {
           const j = JSON.parse(last);
-          resolve({ ok: j && j.ok === true, dir: String((j && j.dir) || ""), x, y });
+          resolve({
+            ok: j && j.ok === true,
+            dir: String((j && j.dir) || ""),
+            window: String((j && j.window) || ""),
+            sub: String((j && j.sub) || ""),
+            x,
+            y,
+            message: j && j.ok === true ? "" : "落点不在资源管理器窗口里",
+          });
         } catch {
-          resolve({ ok: false, dir: "", x, y });
+          resolve({ ok: false, dir: "", x, y, message: "落点解析没有输出" });
         }
       }
     );
