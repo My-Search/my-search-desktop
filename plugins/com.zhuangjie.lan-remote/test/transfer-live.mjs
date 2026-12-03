@@ -188,6 +188,44 @@ try {
     /* ignore */
   }
 
+  /* -------- 指定远端目录 + 目录浏览 + 落点解析 -------- */
+  const capsInfo = await B.call("remote.sessionInfo", { sessionId: sid });
+  const caps = (capsInfo.result && capsInfo.result.caps) || [];
+  for (const need of ["clip", "files", "fs", "drop"]) {
+    if (!caps.includes(need)) throw new Error(`对端没有声明能力 ${need}: ${caps.join(",")}`);
+  }
+  console.log("PASS 能力协商", caps.join(","));
+
+  const destDir = path.join(root, "test/.tmp-xfer-dest");
+  const destSub = path.join(destDir, "子目录");
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destSub, { recursive: true });
+
+  const listed = await B.call("remote.listDir", { sessionId: sid, path: destDir });
+  if (!listed.result || !listed.result.ok) throw new Error("列目录失败: " + JSON.stringify(listed.result));
+  const names = (listed.result.dirs || []).map((d) => d.name);
+  if (!names.includes("子目录")) throw new Error("列目录没有返回子文件夹: " + names.join(","));
+  console.log("PASS 目录浏览", listed.result.path, names.join(","));
+
+  const src2 = path.join(srcDir, "lr-transfer-dir.bin");
+  const payload2 = randomBytes(96 * 1024 + 7);
+  writeFileSync(src2, payload2);
+  const started2 = await B.call("remote.sendFiles", { sessionId: sid, paths: [src2], dir: destDir });
+  if (!started2.result || !started2.result.ok) throw new Error("指定目录发送被拒绝: " + JSON.stringify(started2.result));
+  const done2 = await A.waitNote("file-received", (p) => p && p.name === "lr-transfer-dir.bin", 20000);
+  if (path.dirname(done2.path) !== destDir) throw new Error("文件没有落到指定目录: " + done2.path);
+  if (sha1(await readFile(done2.path)) !== sha1(payload2)) throw new Error("指定目录收到的内容不一致");
+  console.log("PASS 指定目录落盘", done2.path);
+  await unlink(done2.path).catch(() => {});
+  rmSync(destDir, { recursive: true, force: true });
+
+  // 落点解析要真的能跑（本机没开资源管理器时返回 ok=false，但不能报错/超时）。
+  const drop = await B.call("remote.dropTarget", { sessionId: sid, nx: 0.5, ny: 0.5 }, 20000);
+  if (!drop.result || typeof drop.result.ok !== "boolean") {
+    throw new Error("落点解析没有返回结果: " + JSON.stringify(drop.result));
+  }
+  console.log("PASS 落点解析", drop.result.ok ? drop.result.dir : "(未命中文件夹，回落到选择器)");
+
   /* ---------------- 剪贴板 ---------------- */
   helper = new Helper(() => {});
   await helper.start();
@@ -259,5 +297,6 @@ try {
   rmSync(dataA, { recursive: true, force: true });
   rmSync(dataB, { recursive: true, force: true });
   rmSync(srcDir, { recursive: true, force: true });
+  rmSync(path.join(root, "test/.tmp-xfer-dest"), { recursive: true, force: true });
   process.exit(exitCode);
 }

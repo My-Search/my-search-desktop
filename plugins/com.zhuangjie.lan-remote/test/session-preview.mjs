@@ -55,6 +55,8 @@ var ms = {
           { id: "display-2", name: "DISPLAY2", x: 1280, y: 0, w: 1920, h: 1080, primary: false, scale: 1 }
         ],
         cursorOverlay: true, clipboardSync: false,
+        receiveDir: "C:\\Users\\x\\Downloads\\局域网远控接收",
+        caps: ["clip", "files", "fs", "drop"],
         streamUrl: "/stream", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
       });
       if (method === "remote.setDisplay") return Promise.resolve({
@@ -65,7 +67,20 @@ var ms = {
       if (method === "remote.clipboardSync") {
         return Promise.resolve({ ok: true, on: !params || params.on !== false });
       }
-      if (method === "remote.sendFiles") return Promise.resolve({ ok: true, count: 1, batchId: "b0" });
+      if (method === "remote.sendFiles") return Promise.resolve({ ok: true, count: 1, batchId: "b0", dir: (params && params.dir) || "C:\\Users\\x\\Downloads\\局域网远控接收" });
+      if (method === "remote.dropTarget") {
+        if (window.__dropMiss) return Promise.resolve({ ok: false, dir: "" });
+        return Promise.resolve({ ok: true, dir: "D:\\远端目标\\截图" });
+      }
+      if (method === "remote.listDir") {
+        var p = (params && params.path) || "C:\\Users\\x\\Downloads\\局域网远控接收";
+        return Promise.resolve({
+          ok: true, path: p, parent: "C:\\Users\\x\\Downloads",
+          dirs: [{ name: "子目录", path: p + "\\子目录" }],
+          roots: [],
+          common: [{ name: "下载 · 局域网远控接收", path: "C:\\Users\\x\\Downloads\\局域网远控接收" }]
+        });
+      }
       return Promise.resolve({ ok: true });
     },
     onNotification: function (name, fn) { __handlers[name] = fn; return function () {}; }
@@ -197,24 +212,54 @@ console.log("clipboard toggled off", await ev("document.getElementById('s-clip-t
 await ev("document.getElementById('s-clip-btn').click()");
 await waitFor("document.getElementById('s-clip-btn').classList.contains('on') === true");
 
-// 「发送文件」按钮：走原生选择框，拿到真实路径后交给后台。
+// 「发送文件」：选完文件先确认远端保存位置，默认是「下载 · 局域网远控接收」。
 await ev("document.getElementById('s-send').click()");
+await waitFor("document.getElementById('s-pick').hidden === false");
+const pickerDefault = await ev("document.getElementById('s-pick-path').value");
+const pickerSummary = await ev("document.getElementById('s-pick-summary').textContent");
+console.log("picker default", pickerDefault, "|", pickerSummary);
+if (pickerDefault.indexOf("局域网远控接收") < 0) throw new Error("选择器默认路径不是接收目录: " + pickerDefault);
+if (pickerSummary.indexOf("2 个") < 0) throw new Error("选择器没有列出选中的文件数: " + pickerSummary);
+await ev("document.getElementById('s-pick-ok').click()");
 await waitFor("window.__callLog.some(function (c) { return c.method === 'remote.sendFiles'; })");
 const sentByDialog = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).pop() || {}).params)");
 console.log("sendFiles via dialog", sentByDialog);
 if (sentByDialog.indexOf("lr-a.txt") < 0 || sentByDialog.indexOf("lr-b.txt") < 0) {
   throw new Error("选择框返回的路径没有传给后台: " + sentByDialog);
 }
+if (sentByDialog.indexOf("局域网远控接收") < 0) throw new Error("没有把默认保存目录传给后台: " + sentByDialog);
+if (!(await ev("document.getElementById('s-pick').hidden"))) throw new Error("确认后选择器没有关闭");
 
 // 原生拖放：宿主开着拖放处理器，页面只能收到 tauri://drag-*。
+// 带 position 时先解析远端落点，落在资源管理器窗口里就直接存进那个文件夹。
+const dropPoint = JSON.parse(
+  await ev("(function(){var r=document.getElementById('s-stream').getBoundingClientRect();return JSON.stringify({x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)});})()")
+);
 await ev("window.__emit('tauri://drag-enter', { paths: ['C:\\\\tmp\\\\拖入.txt'] })");
 await waitFor("document.getElementById('s-drop').hidden === false");
 console.log("drop overlay", await ev("document.getElementById('s-drop-desc').textContent"));
-await ev("window.__emit('tauri://drag-drop', { paths: ['C:\\\\tmp\\\\拖入.txt'] })");
+const beforeDrop = await ev("window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).length");
+await ev(`window.__emit('tauri://drag-over', { paths: ['C:\\\\tmp\\\\拖入.txt'], position: { x: ${dropPoint.x}, y: ${dropPoint.y} } })`);
+await ev(`window.__emit('tauri://drag-drop', { paths: ['C:\\\\tmp\\\\拖入.txt'], position: { x: ${dropPoint.x}, y: ${dropPoint.y} } })`);
+await waitFor(`window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).length > ${beforeDrop}`, 4000);
 await waitFor("document.getElementById('s-drop').hidden === true");
 const sentByDrop = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).pop() || {}).params)");
 console.log("sendFiles via drop", sentByDrop);
 if (sentByDrop.indexOf("拖入.txt") < 0) throw new Error("拖入的文件路径没有传给后台: " + sentByDrop);
+if (sentByDrop.indexOf("远端目标") < 0) throw new Error("松手落点没有决定保存目录: " + sentByDrop);
+if (!(await ev("document.getElementById('s-pick').hidden"))) throw new Error("落点解析成功时不应该弹选择器");
+if (!(await ev("window.__callLog.some(function (c) { return c.method === 'remote.dropTarget'; })"))) {
+  throw new Error("拖拽落点没有向后台请求解析");
+}
+
+// 落点解析不到（桌面/别的程序）→ 回落到选择器，让用户指定远端目录。
+await ev("window.__dropMiss = true");
+await ev(`window.__emit('tauri://drag-drop', { paths: ['C:\\\\tmp\\\\桌面.txt'], position: { x: ${dropPoint.x}, y: ${dropPoint.y} } })`);
+await waitFor("document.getElementById('s-pick').hidden === false", 4000);
+console.log("picker fallback", await ev("document.getElementById('s-pick-summary').textContent"));
+await ev("document.getElementById('s-pick-cancel').click()");
+await waitFor("document.getElementById('s-pick').hidden === true");
+await ev("window.__dropMiss = false");
 
 // 进度面板：sending 显示百分比，done 显示完成。
 await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度报告.pdf', size: 1000, sent: 400, state: 'sending' })");
@@ -236,6 +281,17 @@ await writeFile(
   Buffer.from(shotFiles.result.data, "base64")
 );
 await ev("window.__emit('tauri://drag-leave', {})");
+
+// 再留一张“远端保存位置选择器”的截图。
+await ev("document.getElementById('s-send').click()");
+await waitFor("document.getElementById('s-pick').hidden === false");
+await new Promise((r) => setTimeout(r, 300));
+const shotPicker = await S("Page.captureScreenshot", { format: "png" }, sessionId);
+await writeFile(
+  path.join(root, "test", "_shot-lan-remote-picker.png"),
+  Buffer.from(shotPicker.result.data, "base64")
+);
+await ev("document.getElementById('s-pick-cancel').click()");
 // 会话结束自动关闭窗口回归：必须走 Tauri 的 plugin:window|close，
 // 不能退回 window.close()（Windows 上会留下黑色空窗口）。
 await ev("window.__sessionEnd({direction:'out',sessionId:'demo-session-001',reason:'被控端已断开'})");

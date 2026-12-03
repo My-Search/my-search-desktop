@@ -56,6 +56,14 @@
       pressed: Object.create(null),
       offs: [],
       toastTimer: null,
+      /** 对端能力（1.0.20 及更早没有这个字段，视为全不支持）。 */
+      caps: [],
+      peerVersion: "",
+      receiveDir: "",
+      /** 本次会话里上一次选定的远端目录，作为选择器的默认值。 */
+      lastDir: "",
+      /** 选择远端保存位置的弹窗状态：{ paths, path, info } */
+      picker: null,
     };
   }
 
@@ -119,6 +127,18 @@
       return Promise.reject(new Error("后台能力不可用"));
     }
     return Promise.resolve(ms.backend.call(method, params || null));
+  }
+
+  function supports(cap) {
+    return state.caps.indexOf(String(cap)) >= 0;
+  }
+
+  /** 对端版本提示：知道版本就说版本，不知道（1.0.20 及更早）就说“较旧”。 */
+  function peerOldText() {
+    var v = state.peerVersion;
+    return v
+      ? "对方是 v" + v + "，需要两台机器都升级到 1.0.21"
+      : "对方版本较旧（1.0.20 或更早），需要两台机器都升级到 1.0.21";
   }
 
   function esc(v) {
@@ -245,6 +265,7 @@
 
   function deactivateCurrent() {
     if (!state.info) return;
+    closePicker();
     // 后台标签不再保留 MJPEG 连接：暂停渲染，但后台会话本身不动。
     stopFallback();
     stopStream();
@@ -431,6 +452,14 @@
     state.fps = Number(q.fps) || 60;
     state.cursorOverlay = info.cursorOverlay === true;
     state.clipSync = info.clipboardSync === true;
+    // 能力协商：老对端不认识 clip/files/fs/drop，宁可明确提示，也不要静默超时。
+    if (Array.isArray(info.caps)) state.caps = info.caps.map(String);
+    state.peerVersion = String(info.peerVersion || "");
+    if (info.receiveDir) state.receiveDir = String(info.receiveDir);
+    if (!supports("clip")) {
+      state.clipSync = false;
+      clipWanted = false;
+    }
     if (!state.cursorOverlay) $("s-cursor").hidden = true;
     if ($("s-quality")) $("s-quality").value = state.quality;
     if ($("s-fps")) $("s-fps").value = String(state.fps);
@@ -962,21 +991,27 @@
   function renderClipState() {
     var btn = $("s-clip-btn");
     var text = $("s-clip-text");
-    var on = state.clipSync === true;
-    if (btn) {
-      btn.classList.toggle("on", on);
-      btn.title = on
-        ? "剪贴板同步中：两边复制的文本互通；点击关闭"
-        : "点击开启剪贴板同步：复制的文本会送去对方";
-    }
-    if (text) text.textContent = on ? "剪贴板同步中" : "剪贴板";
+      var on = state.clipSync === true;
+      if (btn) {
+        var old = !supports("clip");
+        btn.classList.toggle("on", on);
+        btn.classList.toggle("old", old);
+        btn.disabled = old;
+        btn.title = old
+          ? "剪贴板同步不可用：" + peerOldText()
+          : on
+            ? "剪贴板同步中：两边复制的文本互通；点击关闭"
+            : "点击开启剪贴板同步：复制的文本会送去对方";
+      }
+      if (text) text.textContent = on ? "剪贴板同步中" : state.info && !supports("clip") ? "剪贴板·需升级对端" : "剪贴板";
   }
 
   function syncClipboard(on, quiet) {
     var sid = state.info && state.info.sessionId;
     if (!sid || state.ended) return Promise.resolve(false);
     clipWanted = Boolean(on);
-    return call("remote.clipboardSync", { sessionId: sid, on: Boolean(on) })
+    // 手动开启时把当前剪贴板立刻推过去，用户马上能看到“生效了”；启动补开不推，避免翻旧内容。
+    return call("remote.clipboardSync", { sessionId: sid, on: Boolean(on), force: Boolean(on) && !quiet })
       .then(function (r) {
         if (!r || !r.ok) throw new Error((r && r.message) || "后台拒绝了剪贴板同步");
         state.clipSync = Boolean(r.on);
@@ -1002,7 +1037,7 @@
     if (desc && $("s-drop-desc")) $("s-drop-desc").textContent = desc;
   }
 
-  function sendFilesToRemote(paths) {
+  function sendFilesTo(paths, dir) {
     var sid = activeId || (state.info && state.info.sessionId);
     if (!sid) {
       toast("当前没有可用的远控会话", true);
@@ -1010,14 +1045,126 @@
     }
     var list = (Array.isArray(paths) ? paths : []).map(String).filter(Boolean);
     if (!list.length) return;
-    call("remote.sendFiles", { sessionId: sid, paths: list })
+    if (!supports("files")) {
+      toast("对方收不到文件：" + peerOldText(), true);
+      return;
+    }
+    var target = String(dir || "").trim();
+    // 老对端只认自己的接收目录，别让界面承诺一个它做不到的位置。
+    if (!supports("fs")) target = "";
+    if (target) state.lastDir = target;
+    call("remote.sendFiles", { sessionId: sid, paths: list, dir: target })
       .then(function (r) {
         if (!r || !r.ok) throw new Error((r && r.message) || "发送文件失败");
-        toast("正在发送 " + r.count + " 个文件到远端…");
+        toast("正在发送 " + r.count + " 个文件到 " + (r.dir || target || "远端") + "…");
       })
       .catch(function (e) {
         toast("发送文件失败：" + (e && e.message ? e.message : e), true);
       });
+  }
+
+  /* ---------- 远端保存位置选择器 ---------- */
+
+  function baseName(p) {
+    var s = String(p || "");
+    var i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
+    return i >= 0 ? s.slice(i + 1) : s;
+  }
+
+  function pickerSessionId() {
+    return activeId || (state.info && state.info.sessionId) || "";
+  }
+
+  function openPicker(paths) {
+    var list = (Array.isArray(paths) ? paths : []).map(String).filter(Boolean);
+    if (!list.length) return;
+    if (!supports("fs")) {
+      toast("不能浏览远端目录：" + peerOldText() + "；这次会存到对方的接收文件夹", true);
+    }
+    state.picker = { paths: list, path: state.lastDir || state.receiveDir || "", info: null };
+    $("s-pick").hidden = false;
+    $("s-pick-path").value = state.picker.path;
+    $("s-pick-hint").textContent = "默认保存到 " + (state.receiveDir || "下载\\局域网远控接收");
+    $("s-pick-summary").textContent =
+      list.length === 1 ? "1 个文件：" + baseName(list[0]) : list.length + " 个文件";
+    $("s-pick-list").innerHTML = '<div class="s-pick-empty">读取远端目录…</div>';
+    if (supports("fs")) loadPicker(state.picker.path);
+    else renderPicker(null, peerOldText() + "，只能发送到默认接收文件夹");
+  }
+
+  function loadPicker(path) {
+    var sid = pickerSessionId();
+    if (!sid || !state.picker) return;
+    $("s-pick-list").innerHTML = '<div class="s-pick-empty">读取远端目录…</div>';
+    call("remote.listDir", { sessionId: sid, path: String(path || "") })
+      .then(function (r) {
+        if (!state.picker) return;
+        if (!r || !r.ok) throw new Error((r && r.message) || "无法读取远端目录");
+        state.picker.info = r;
+        state.picker.path = String(r.path || "");
+        $("s-pick-path").value = state.picker.path;
+        renderPicker(r);
+      })
+      .catch(function (e) {
+        if (!state.picker) return;
+        renderPicker(null, e && e.message ? e.message : "无法读取远端目录");
+      });
+  }
+
+  function renderPicker(info, err) {
+    var chips = $("s-pick-chips");
+    var list = $("s-pick-list");
+    if (!chips || !list) return;
+    var common = (info && Array.isArray(info.common)) ? info.common : [];
+    chips.innerHTML = common
+      .map(function (c) {
+        return '<button class="s-chip" data-path="' + esc(c.path) + '">' + esc(c.name) + "</button>";
+      })
+      .join("");
+    if (!info) {
+      list.innerHTML = '<div class="s-pick-empty">' + esc(err || "选择远端保存位置") + "</div>";
+      return;
+    }
+    var rows = [];
+    if (info.path) {
+      rows.push('<button class="s-pick-row up" data-path="' + esc(info.parent || "") + '">↩ 上一级</button>');
+    }
+    var roots = Array.isArray(info.roots) ? info.roots : [];
+    roots.forEach(function (r) {
+      rows.push(
+        '<button class="s-pick-row" data-path="' + esc(r.path) + '"><span class="ic">💽</span>' +
+        '<span class="nm">' + esc(r.name) + "</span></button>"
+      );
+    });
+    var dirs = Array.isArray(info.dirs) ? info.dirs : [];
+    dirs.forEach(function (d) {
+      rows.push(
+        '<button class="s-pick-row" data-path="' + esc(d.path) + '"><span class="ic">📁</span>' +
+        '<span class="nm">' + esc(d.name) + "</span></button>"
+      );
+    });
+    if (!rows.length) rows.push('<div class="s-pick-empty">这个目录里没有子文件夹</div>');
+    list.innerHTML = rows.join("");
+    list.scrollTop = 0;
+  }
+
+  function closePicker() {
+    state.picker = null;
+    var el = $("s-pick");
+    if (el) el.hidden = true;
+  }
+
+  function confirmPicker() {
+    if (!state.picker) return;
+    var input = $("s-pick-path");
+    var dir = String((input && input.value) || "").trim();
+    if (!dir) {
+      toast("请选择或填写远端保存位置", true);
+      return;
+    }
+    var paths = state.picker.paths.slice();
+    closePicker();
+    sendFilesTo(paths, dir);
   }
 
   /** 原生的文件选择框（dialog 插件），返回本机真实路径，不经过 WebView 读文件。 */
@@ -1035,7 +1182,8 @@
     )
       .then(function (picked) {
         var list = Array.isArray(picked) ? picked : picked ? [picked] : [];
-        sendFilesToRemote(list);
+        // 选完文件先确认“存到远端哪儿”，默认是接收文件夹。
+        if (list.length) openPicker(list);
       })
       .catch(function (e) {
         toast("打开文件选择框失败：" + (e && e.message ? e.message : e), true);
@@ -1150,13 +1298,70 @@
     return [];
   }
 
+  /**
+   * Tauri 的拖放事件给的是「窗口内物理像素」坐标；换算成远控画面的归一化坐标，
+   * 才能让远端光标跟着拖拽走、并在松手时算出落点。
+   */
+  function dragNorm(payload) {
+    var pos = payload && payload.position;
+    if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") return null;
+    var dpr = window.devicePixelRatio || 1;
+    var cx = pos.x / dpr;
+    var cy = pos.y / dpr;
+    var box = contentBox();
+    if (!box.ok) return null;
+    var nx = (cx - box.left) / box.width;
+    var ny = (cy - box.top) / box.height;
+    if (!isFinite(nx) || !isFinite(ny)) return null;
+    if (nx < -0.02 || nx > 1.02 || ny < -0.02 || ny > 1.02) return null;
+    return { nx: Math.max(0, Math.min(1, nx)), ny: Math.max(0, Math.min(1, ny)) };
+  }
+
+  /**
+   * 松手：
+   * 1) 有落点 + 对端支持 drop → 先问“这个位置下面是哪个文件夹”，直接存进去；
+   * 2) 解析不到（桌面/别的程序/旧版本）→ 打开远端目录选择器，默认接收文件夹。
+   */
+  function handleDrop(paths, point) {
+    var list = (Array.isArray(paths) ? paths : []).map(String).filter(Boolean);
+    if (!list.length) return;
+    if (!supports("files")) {
+      toast("对方收不到文件：" + peerOldText(), true);
+      return;
+    }
+    var sid = pickerSessionId();
+    if (!point || !sid || !supports("drop")) {
+      openPicker(list);
+      return;
+    }
+    toast("正在确认远端落点…");
+    call("remote.dropTarget", { sessionId: sid, nx: point.nx, ny: point.ny })
+      .then(function (r) {
+        if (r && r.ok && r.dir) {
+          sendFilesTo(list, r.dir);
+          return;
+        }
+        openPicker(list);
+      })
+      .catch(function () {
+        openPicker(list);
+      });
+  }
+
   function bindDragDrop() {
     listenTauriEvent("tauri://drag-enter", function (p) {
       var n = dropPaths(p).length;
-      showDrop(true, "松开鼠标，把 " + (n || "") + " 个文件发送到远端");
+      showDrop(true, "松开鼠标，把 " + (n || "") + " 个文件发送到远端（松手位置就是保存位置）");
     });
-    listenTauriEvent("tauri://drag-over", function () {
+    listenTauriEvent("tauri://drag-over", function (p) {
       showDrop(true);
+      // 拖拽时让远端光标跟着动，被控端能直接看到文件会落在哪儿。
+      var pt = dragNorm(p);
+      if (pt) {
+        var cursor = $("s-cursor");
+        if (cursor) cursor.hidden = true;
+        sendMove(pt.nx, pt.ny);
+      }
     });
     listenTauriEvent("tauri://drag-leave", function () {
       showDrop(false);
@@ -1164,7 +1369,7 @@
     listenTauriEvent("tauri://drag-drop", function (p) {
       showDrop(false);
       var paths = dropPaths(p);
-      if (paths.length) sendFilesToRemote(paths);
+      if (paths.length) handleDrop(paths, dragNorm(p));
     });
 
     // 宿主若关了原生拖放，浏览器会派发 HTML5 事件：给悬停反馈，但拿不到真实路径。
@@ -1600,9 +1805,39 @@
     }
   }
 
+  /** 远端保存位置弹窗的交互：路径框回车、目录双击进入、常用位置、确定/取消。 */
+  function bindPicker() {
+    var modal = $("s-pick");
+    if (!modal) return;
+    $("s-pick-x").addEventListener("click", closePicker);
+    $("s-pick-cancel").addEventListener("click", closePicker);
+    $("s-pick-ok").addEventListener("click", confirmPicker);
+    $("s-pick-path").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        loadPicker(this.value.trim());
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closePicker();
+      }
+    });
+    $("s-pick-list").addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-path]") : null;
+      if (!btn) return;
+      loadPicker(btn.getAttribute("data-path") || "");
+    });
+    $("s-pick-chips").addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest("[data-path]") : null;
+      if (!btn) return;
+      loadPicker(btn.getAttribute("data-path") || "");
+    });
+    modal.addEventListener("click", function (e) {
+      if (e.target === modal) closePicker();
+    });
+  }
+
   function bind() {
-    var stage = $("s-stage");
-    stage.tabIndex = 0;
+    var stage = $("s-stage");    stage.tabIndex = 0;
     focusStage();
     renderKeyboardState();
     renderClipState();
@@ -1660,12 +1895,12 @@
         pickFiles();
       });
     }
+    bindPicker();
     if ($("s-display")) {
       $("s-display").addEventListener("change", function () {
         void changeDisplay(this.value);
       });
-    }
-    if ($("s-fps")) {
+    }    if ($("s-fps")) {
       $("s-fps").addEventListener("change", function () {
         void changeFps(Number(this.value));
       });

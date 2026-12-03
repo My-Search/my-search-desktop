@@ -93,7 +93,7 @@
       <div class="s-drop-card">
         <svg><use href="#s-file"></use></svg>
         <strong>松开鼠标，把文件发送到远端</strong>
-        <span id="s-drop-desc">对方会存到「下载 · 局域网远控接收」</span>
+        <span id="s-drop-desc">松手位置就是保存位置；落不到文件夹时再选</span>
       </div>
     </div>
 
@@ -107,4 +107,26 @@
   </footer>
 
   <div class="s-toast" id="s-toast" hidden></div>
+
+  <!-- 发送前确认远端保存位置：默认「下载 · 局域网远控接收」 -->
+  <div class="s-modal" id="s-pick" hidden>
+    <div class="s-modal-box" role="dialog" aria-modal="true" aria-labelledby="s-pick-title">
+      <div class="s-modal-head">
+        <strong id="s-pick-title">保存到远端</strong>
+        <span id="s-pick-summary">—</span>
+        <button type="button" class="s-modal-x" id="s-pick-x" title="关闭">×</button>
+      </div>
+      <div class="s-modal-path">
+        <input id="s-pick-path" type="text" spellcheck="false" placeholder="远端目录，例如 D:\资料" >
+      </div>
+      <div class="s-modal-chips" id="s-pick-chips"></div>
+      <div class="s-modal-list" id="s-pick-list"></div>
+      <div class="s-modal-foot">
+        <span id="s-pick-hint">默认保存到 下载\局域网远控接收</span>
+        <span class="sp"></span>
+        <button type="button" class="s-btn" id="s-pick-cancel">取消</button>
+        <button type="button" class="s-btn primary" id="s-pick-ok">发送到这里</button>
+      </div>
+    </div>
+  </div>
 </div>

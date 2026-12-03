@@ -7,7 +7,7 @@
  *   本机会话窗口通过 127.0.0.1 随机端口读取 MJPEG，不把大帧塞进宿主通知总线。
  */
 import { mkdirSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { platform } from "node:os";
 import { createInterface } from "node:readline";
 
@@ -39,7 +39,7 @@ import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PR
 import { ControlServer } from "./server.mjs";
 import { receiveDir, startFileBatch } from "./transfer.mjs";
 
-const PLUGIN_VERSION = "1.0.20";
+import { PLUGIN_VERSION } from "./version.mjs";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -110,6 +110,11 @@ let clipTimer = null;
 let clipSeq = 0;
 let clipHash = "";
 let clipBusy = false;
+
+/** 远端目录浏览：reqId -> 等待中的请求。 */
+const dirWaiters = new Map();
+const E_PEER_OLD = "E_PEER_OLD";
+const PEER_OLD_MESSAGE = "对方版本较旧，不支持这个功能；请把两端都升级到 1.0.21";
 
 function hashText(text) {
   return createHash("sha1").update(String(text ?? ""), "utf8").digest("hex");
@@ -719,6 +724,23 @@ async function doConnect(params) {
   session.on("clip", (data) => {
     void applyRemoteClipboard(out, data?.text);
   });
+  session.on("fs-list", (data) => {
+    const reqId = String(data?.reqId || "");
+    const waiter = dirWaiters.get(reqId);
+    if (!waiter) return;
+    dirWaiters.delete(reqId);
+    clearTimeout(waiter.timer);
+    if (data.ok === true) waiter.resolve(data);
+    else waiter.reject(Object.assign(new Error(data.message || "对方无法读取这个目录"), { code: "E_FS" }));
+  });
+  session.on("drop-target", (data) => {
+    const reqId = String(data?.reqId || "");
+    const waiter = dirWaiters.get(reqId);
+    if (!waiter) return;
+    dirWaiters.delete(reqId);
+    clearTimeout(waiter.timer);
+    waiter.resolve(data);
+  });
 
   // 先占位，保证 hub 的回调里能按 session 找到自己这一路。
   const out = {
@@ -1102,6 +1124,8 @@ async function handle(id, method, params) {
         cursorOverlay: out.session.cursorOverlay === true,
         clipboardSync: out.clipSync === true,
         receiveDir: receiveDir(),
+        caps: out.session.caps,
+        peerVersion: out.session.version || "",
         ...out.urls,
       });
       return;
@@ -1114,6 +1138,25 @@ async function handle(id, method, params) {
         return;
       }
       const on = params?.on !== false;
+      if (on && !out.session.supports("clip")) {
+        log("warn", "剪贴板同步失败：对端版本较旧");
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      if (on) {
+        // 本机原生组件也可能是旧的（升级时 exe 被占用没换掉），先探一下再承诺。
+        try {
+          await helper.clipSeq();
+        } catch (e) {
+          log("warn", `本机原生组件不支持剪贴板: ${e?.message || e}`);
+          result(id, {
+            ok: false,
+            code: "E_LOCAL_HELPER",
+            message: "本机的原生组件没有剪贴板支持，请完全退出豆包后重开（或重装插件）再试",
+          });
+          return;
+        }
+      }
       out.clipSync = on;
       out.session.sendClipboardWatch(on);
       if (on && helperReady) {
@@ -1140,17 +1183,100 @@ async function handle(id, method, params) {
         return;
       }
       const paths = Array.isArray(params?.paths) ? params.paths : [];
+      if (!out.session.supports("files")) {
+        log("warn", "发送文件失败：对端版本较旧");
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      const dir = String(params?.dir || "").trim();
       try {
         const r = await startFileBatch({
           session: out.session,
           paths,
+          dir,
           log,
           onProgress: (p) => notify("file-progress", { sessionId: out.session.sessionId, ...p }),
         });
-        log("info", `开始发送 ${r.count} 个文件到 ${out.peerName}`);
-        result(id, { ok: true, ...r, receiveDir: receiveDir() });
+        log("info", `开始发送 ${r.count} 个文件到 ${out.peerName}${dir ? `（${dir}）` : ""}`);
+        result(id, { ok: true, ...r, dir: dir || receiveDir(), receiveDir: receiveDir() });
       } catch (e) {
         result(id, { ok: false, code: e?.code || "E_FILE", message: e?.message || "发送文件失败" });
+      }
+      return;
+    }
+
+    case "remote.listDir": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      if (!out.session.supports("fs")) {
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      const path = String(params?.path || "");
+      const reqId = randomBytes(6).toString("hex");
+      const wait = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          dirWaiters.delete(reqId);
+          reject(Object.assign(new Error("对方没有响应目录请求"), { code: "E_PEER_TIMEOUT" }));
+        }, 6000);
+        timer.unref?.();
+        dirWaiters.set(reqId, { resolve, reject, timer });
+      });
+      if (!out.session.sendFsList(reqId, path)) {
+        dirWaiters.delete(reqId);
+        result(id, { ok: false, code: "E_SESSION_CLOSED", message: "控制通道已断开" });
+        return;
+      }
+      try {
+        const info = await wait;
+        result(id, {
+          ok: true,
+          path: info.path || "",
+          parent: info.parent ?? null,
+          dirs: Array.isArray(info.dirs) ? info.dirs : [],
+          roots: Array.isArray(info.roots) ? info.roots : [],
+          common: Array.isArray(info.common) ? info.common : [],
+        });
+      } catch (e) {
+        result(id, { ok: false, code: e?.code || "E_FS", message: e?.message || "无法读取目录" });
+      }
+      return;
+    }
+
+    case "remote.dropTarget": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      if (!out.session.supports("drop")) {
+        result(id, { ok: false, code: E_PEER_OLD, message: PEER_OLD_MESSAGE });
+        return;
+      }
+      const reqId = randomBytes(6).toString("hex");
+      const wait = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          dirWaiters.delete(reqId);
+          reject(Object.assign(new Error("对方没有响应落点解析"), { code: "E_PEER_TIMEOUT" }));
+        }, 9000);
+        timer.unref?.();
+        dirWaiters.set(reqId, { resolve, reject, timer });
+      });
+      if (!out.session.sendDropTarget(reqId, params?.nx, params?.ny)) {
+        const w = dirWaiters.get(reqId);
+        if (w) clearTimeout(w.timer);
+        dirWaiters.delete(reqId);
+        result(id, { ok: false, code: "E_SESSION_CLOSED", message: "控制通道已断开" });
+        return;
+      }
+      try {
+        const info = await wait;
+        result(id, { ok: info.ok === true, dir: String(info.dir || ""), point: info.point || null });
+      } catch (e) {
+        result(id, { ok: false, code: e?.code || "E_DROP", message: e?.message || "无法解析落点" });
       }
       return;
     }

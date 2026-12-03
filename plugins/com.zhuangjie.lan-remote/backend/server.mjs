@@ -28,7 +28,9 @@ import {
   encodeMessage,
   parseJsonMessage,
 } from "./wire.mjs";
-import { FileReceiver } from "./transfer.mjs";
+import { dropDirAt } from "./droptarget.mjs";
+import { FileReceiver, listDirs } from "./transfer.mjs";
+import { PLUGIN_VERSION } from "./version.mjs";
 
 const FAIL_WINDOW_MS = 60 * 1000;
 const FAIL_LIMIT = 6;
@@ -315,6 +317,17 @@ export class ControlServer {
         name: String(hello.viewerName ?? "查看器").slice(0, 32),
         host: ip,
       };
+      // 能力清单：老版本没有这个字段，新查看器据此提示“对方版本过旧”，
+      // 而不是让剪贴板/文件传输静默失败。
+      // 剪贴板还依赖原生组件：插件升级时如果 ms-remote-agent.exe 被占用没换掉，
+      // 后台是新版但 exe 还是旧的，这里探一下就知道，别让查看器以为能同步。
+      const caps = ["files", "fs", "drop"];
+      try {
+        await this.helper.clipSeq();
+        caps.unshift("clip");
+      } catch {
+        this.log("warn", "原生组件不支持剪贴板，本次不声明 clip 能力（多半是 ms-remote-agent.exe 没更新）");
+      }
       const ready = {
         t: "ready",
         v: 1,
@@ -328,6 +341,8 @@ export class ControlServer {
         quality: qualityInfo,
         fps: requestedFps,
         cursorOverlay: wantsCursorOverlay,
+        ver: PLUGIN_VERSION,
+        caps,
       };
 
       const session = new IncomingSession({
@@ -479,6 +494,10 @@ class IncomingSession {
           this.setClipboardWatch(data.on === true);
         } else if (this.files.isFileMessage(data.t)) {
           void this.files.handle(this, data);
+        } else if (data.t === "fs-list") {
+          void this.replyDirs(data);
+        } else if (data.t === "drop-target") {
+          void this.replyDropTarget(data);
         } else if (data.t === "bye") {
           this.close("对方主动断开");
         }
@@ -495,6 +514,31 @@ class IncomingSession {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /* ---------------- 远端目录浏览 ---------------- */
+
+  async replyDirs(data) {
+    const reqId = String(data.reqId || "");
+    if (!reqId) return;
+    try {
+      const info = await listDirs(data.path);
+      this.sendJson({ t: "fs-list", reqId, ok: true, ...info });
+    } catch (e) {
+      this.sendJson({ t: "fs-list", reqId, ok: false, message: e?.message || "无法读取目录" });
+    }
+  }
+
+  /** 拖拽落点：把归一化坐标换算成被控端那个位置下面的文件夹。 */
+  async replyDropTarget(data) {
+    const reqId = String(data.reqId || "");
+    if (!reqId) return;
+    try {
+      const r = await dropDirAt(Number(data.nx), Number(data.ny), this.display);
+      this.sendJson({ t: "drop-target", reqId, ok: r.ok === true, dir: r.dir || "", point: { x: r.x, y: r.y } });
+    } catch (e) {
+      this.sendJson({ t: "drop-target", reqId, ok: false, dir: "", message: e?.message || "无法解析落点" });
     }
   }
 

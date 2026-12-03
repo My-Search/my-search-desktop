@@ -5,10 +5,10 @@
  * 大文件不在内存里整块拼装：发送端按 96KB 分块、最多 2 块在途（等对方 ack），
  * 接收端串行写盘后再 ack，天然形成背压，内存占用恒定在几百 KB。
  */
-import { mkdir, open, rename, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
 /** 单块原始字节数；base64 后约 128KB，既能跑满局域网又不至于让帧/输入排太久。 */
@@ -33,6 +33,64 @@ const RESERVED_NAMES = new Set([
 /** 被控端接收目录：优先「下载」，没有就退到用户目录。 */
 export function receiveDir() {
   return join(homedir(), "Downloads", "局域网远控接收");
+}
+
+/** 用户可能想放文件的常用位置。 */
+export function commonDirs() {
+  const home = homedir();
+  return [
+    { name: "下载 · 局域网远控接收", path: receiveDir() },
+    { name: "下载", path: join(home, "Downloads") },
+    { name: "桌面", path: join(home, "Desktop") },
+    { name: "文档", path: join(home, "Documents") },
+  ];
+}
+
+/**
+ * 列远端目录（只列文件夹）。
+ * path 为空时返回盘符 + 常用目录，供选择器做起点。
+ */
+export async function listDirs(rawPath) {
+  const raw = String(rawPath || "").trim();
+  if (!raw) {
+    const roots = [];
+    for (let c = 65; c <= 90; c++) {
+      const drive = `${String.fromCharCode(c)}:\\`;
+      try {
+        await stat(drive);
+        roots.push({ name: drive.slice(0, 2), path: drive });
+      } catch {
+        /* 不存在的盘符跳过 */
+      }
+    }
+    return { path: "", parent: null, dirs: [], roots, common: commonDirs() };
+  }
+  const target = raw;
+  let entries;
+  try {
+    entries = await readdir(target, { withFileTypes: true });
+  } catch (e) {
+    const err = new Error(e?.code === "EACCES" ? "对方没有权限访问这个目录" : "对方找不到这个目录");
+    err.code = e?.code || "E_FS";
+    throw err;
+  }
+  const dirs = entries
+    .filter((d) => d.isDirectory())
+    .map((d) => ({ name: d.name, path: join(target, d.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+    .slice(0, 500);
+  return { path: target, parent: dirname(target), dirs, roots: [], common: commonDirs() };
+}
+
+/** 校验并创建上传目标目录；空值回落到默认接收目录。 */
+export async function ensureDir(rawDir) {
+  const raw = String(rawDir || "").trim();
+  const target = raw || receiveDir();
+  if (raw && !/^[a-zA-Z]:[\\/]/.test(raw) && !raw.startsWith("\\\\")) {
+    throw Object.assign(new Error("保存位置必须是绝对路径"), { code: "E_BAD_DIR" });
+  }
+  await mkdir(target, { recursive: true });
+  return target;
 }
 
 /** 清洗文件名：去掉路径分隔符/控制字符/Windows 保留名，限制长度。 */
@@ -112,11 +170,20 @@ export class FileReceiver {
       return;
     }
     try {
-      await mkdir(this.dir, { recursive: true });
-      const target = await uniquePath(this.dir, name);
+      // 查看器可以指定远端保存目录；非法或建不出来就回落到默认接收目录。
+      let targetDir = this.dir;
+      if (typeof data.dir === "string" && data.dir.trim()) {
+        try {
+          targetDir = await ensureDir(data.dir);
+        } catch {
+          targetDir = this.dir;
+        }
+      }
+      await mkdir(targetDir, { recursive: true });
+      const target = await uniquePath(targetDir, name);
       const part = `${target}.lrpart`;
       const stream = createWriteStream(part);
-      const entry = { id, name, size, received: 0, target, part, stream, closed: false, timer: null };
+      const entry = { id, name, size, received: 0, target, part, stream, closed: false, timer: null, dir: targetDir };
       entry.timer = setTimeout(() => {
         this.log("warn", `接收文件超时：${name}`);
         void this.abort(entry, "传输超时");
@@ -179,7 +246,7 @@ export class FileReceiver {
     }
     try {
       await rename(entry.part, entry.target);
-      session.sendJson({ t: "file-done", id: entry.id, ok: true, path: entry.target, name: entry.name });
+      session.sendJson({ t: "file-done", id: entry.id, ok: true, path: entry.target, name: entry.name, dir: entry.dir });
       this.notify("file-received", { name: entry.name, path: entry.target, size: entry.size });
       this.log("info", `已接收文件：${entry.target}`);
     } catch (e) {
@@ -222,7 +289,8 @@ export class FileReceiver {
  * 先同步校验（存在性/大小/数量），通过后才返回；真正发送在后台进行，
  * 进度通过 onProgress 回调（UI 再转成通知）。
  */
-export async function startFileBatch({ session, paths, onProgress, log }) {
+export async function startFileBatch({ session, paths, dir, onProgress, log }) {
+  const remoteDir = String(dir || "").trim();
   const list = Array.isArray(paths) ? paths.map((p) => String(p || "")).filter(Boolean) : [];
   if (!list.length) throw Object.assign(new Error("没有可发送的文件"), { code: "E_NO_FILE" });
   if (list.length > MAX_FILES) {
@@ -264,7 +332,7 @@ export async function startFileBatch({ session, paths, onProgress, log }) {
       }
       report(i, file, { state: "sending", sent: 0 });
       try {
-        const remotePath = await sendOne(session, file, (sent) => report(i, file, { state: "sending", sent }));
+        const remotePath = await sendOne(session, file, remoteDir, (sent) => report(i, file, { state: "sending", sent }));
         report(i, file, { state: "done", sent: file.size, path: remotePath });
       } catch (e) {
         log?.("warn", `发送文件失败 ${file.name}: ${e?.message || e}`);
@@ -275,7 +343,7 @@ export async function startFileBatch({ session, paths, onProgress, log }) {
   return { ok: true, batchId, count: files.length };
 }
 
-async function sendOne(session, file, onSent) {
+async function sendOne(session, file, remoteDir, onSent) {
   const id = randomBytes(8).toString("hex").replace(/[^a-zA-Z0-9]/g, "").slice(0, 16) || "xfer";
   const waiters = new Map();
   let doneResolve = null;
@@ -329,7 +397,7 @@ async function sendOne(session, file, onSent) {
   });
 
   try {
-    if (!session.sendInput({ t: "file-begin", id, name: file.name, size: file.size })) {
+    if (!session.sendInput({ t: "file-begin", id, name: file.name, size: file.size, dir: remoteDir || undefined })) {
       throw new Error("控制通道已断开");
     }
     await ready;

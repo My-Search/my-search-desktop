@@ -259,6 +259,9 @@ export class RemoteSession extends EventEmitter {
     if (!this.displays.length) this.displays = [this.display];
     this.quality = ready.quality || { quality: "original", label: "原画", maxW: 0, jpegQuality: 92, fps: 60 };
     this.cursorOverlay = ready.cursorOverlay === true;
+    // 对端能力清单；1.0.20 及更早没有该字段。
+    this.caps = Array.isArray(ready.caps) ? ready.caps.map(String) : [];
+    this.version = String(ready.ver || "");
     this.frameHandler = null;
     this.closeHandler = null;
     this.socket.on("close", () => this.finish("连接已断开"));
@@ -304,6 +307,10 @@ export class RemoteSession extends EventEmitter {
           if (data.t === "file-ready" || data.t === "file-ack" || data.t === "file-done" || data.t === "file-error") {
             this.emit("transfer", data);
           }
+          // 远端目录浏览（选择上传位置）。
+          if (data.t === "fs-list") this.emit("fs-list", data);
+          // 远端落点解析（拖拽保存目录）。
+          if (data.t === "drop-target") this.emit("drop-target", data);
         }
       }
     } catch (e) {
@@ -337,6 +344,20 @@ export class RemoteSession extends EventEmitter {
   /** 让对端开始/停止把它的剪贴板变化回传。 */
   sendClipboardWatch(on) {
     return this.sendInput({ t: "clip-watch", on: Boolean(on) });
+  }
+
+  /** 请求对端列目录（选择上传位置用）。 */
+  sendFsList(reqId, path) {
+    return this.sendInput({ t: "fs-list", reqId: String(reqId || ""), path: String(path || "") });
+  }
+
+  /** 请求对端解析拖拽落点（归一化坐标 -> 目标文件夹）。 */
+  sendDropTarget(reqId, nx, ny) {
+    return this.sendInput({ t: "drop-target", reqId: String(reqId || ""), nx: Number(nx) || 0, ny: Number(ny) || 0 });
+  }
+
+  supports(cap) {
+    return this.caps.includes(String(cap));
   }
 
   close(reason = "已主动断开") {
