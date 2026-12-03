@@ -56,6 +56,82 @@
 .s-dot.ok { background: var(--s-ok); box-shadow: 0 0 0 3px rgba(53, 196, 139, .12); }
 .s-dot.bad { background: var(--s-danger); }
 
+/* 多设备标签栏：同一窗口内切换被控设备。只有一个会话时整条隐藏。 */
+.s-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px 10px 0;
+  border-bottom: 1px solid var(--s-line);
+  background: rgba(12, 17, 27, .96);
+  overflow: hidden;
+}
+.s-tabs-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 6px;
+}
+.s-tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 240px;
+  min-width: 110px;
+  height: 32px;
+  padding: 0 6px 0 11px;
+  border: 1px solid transparent;
+  border-radius: 9px 9px 0 0;
+  background: rgba(255, 255, 255, .04);
+  color: var(--s-muted);
+  cursor: pointer;
+  flex: none;
+  user-select: none;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.s-tab:hover { background: rgba(255, 255, 255, .08); color: var(--s-text); }
+.s-tab.on {
+  background: var(--s-panel);
+  border-color: var(--s-line);
+  border-bottom-color: transparent;
+  color: var(--s-text);
+  box-shadow: inset 0 2px 0 var(--s-accent);
+}
+.s-tab .s-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.s-tab .s-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--s-muted); flex: none; }
+.s-tab.on .s-tab-dot,
+.s-tab.live .s-tab-dot { background: var(--s-ok); }
+.s-tab.ended .s-tab-dot { background: var(--s-danger); }
+.s-tab .s-tab-close {
+  width: 18px; height: 18px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 5px;
+  background: transparent; color: inherit;
+  opacity: .55;
+  flex: none;
+}
+.s-tab .s-tab-close:hover { background: rgba(255, 99, 117, .2); color: var(--s-danger); opacity: 1; }
+.s-tab .s-tab-close svg { width: 11px; height: 11px; }
+.s-tab.add {
+  min-width: 30px; width: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 9px 9px 0 0;
+  color: var(--s-muted);
+}
+.s-tab.add:hover { color: var(--s-text); }
+.s-tab.add svg { width: 13px; height: 13px; }
+
 .s-stats { display: flex; align-items: center; gap: 7px; }
 .s-stat {
   display: inline-flex; align-items: center; gap: 5px;

@@ -69,7 +69,8 @@
     E_RATE_LIMITED: "密码尝试过于频繁，请一分钟后再试。",
     E_IDENTITY_CHANGED: "对方设备身份与首次连接时不一致，可能是重装插件或换了设备。如确认安全，请删除历史后重新连接。",
     E_IDENTITY_INVALID: "对方身份签名无效，已中止连接。",
-    E_LOCAL_BUSY: "本机已有一个远控会话，请先断开。",
+    E_ALREADY_CONNECTED: "这台设备已经在远控会话窗口里了，切换标签即可。",
+    E_TOO_MANY: "同时连接的设备已达上限（8 台），请先在会话窗口断开一台。",
     E_TIMEOUT: "连接对方超时，请检查 IP、端口和防火墙。",
     E_SERVICE_OFF: "对方没有开启远控服务。",
     E_HELPER: "本机辅助进程未就绪，无法抓屏或注入键鼠。请重装插件。",
@@ -164,6 +165,24 @@
     return state.status && state.status.active ? state.status.active : null;
   }
 
+  /** 所有本机主动远控的会话（一台设备一条），用于多标签提示与逐条断开。 */
+  function actives() {
+    var list = state.status && Array.isArray(state.status.actives) ? state.status.actives : [];
+    if (list.length) return list;
+    var one = active();
+    return one && one.direction === "out" ? [one] : [];
+  }
+
+  /** 找某台设备当前的主动会话（同一设备只允许一个）。 */
+  function activeForPeer(peerId) {
+    if (!peerId) return null;
+    var list = actives();
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].peerId === peerId) return list[i];
+    }
+    return null;
+  }
+
   /* ======================= 渲染 ======================= */
 
   var PAGE_META = {
@@ -246,17 +265,27 @@
     $("allow-toggle").checked = Boolean(svc.allowControl);
     $("allow-label").textContent = svc.allowControl ? "已允许" : "已关闭";
 
-    // 活动会话提示
+    // 活动会话提示（支持同时远控多台）
     var banner = $("global-banner");
+    var outList = actives();
     if (activeInfo) {
-      var dirText = activeInfo.direction === "out"
-        ? "正在远控 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b>"
-        : "本机正在被 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b> 控制 · 可按 <b>Ctrl+Alt+Shift+X</b> 结束";
+      var dirText;
+      if (activeInfo.direction === "out") {
+        dirText = outList.length > 1
+          ? "正在远控 <b>" + outList.length + " 台设备</b> · " + esc(outList.map(function (a) {
+            return a.peerName || a.host || "设备";
+          }).join("、"))
+          : "正在远控 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b>";
+      } else {
+        dirText = "本机正在被 <b>" + esc(activeInfo.peerName || activeInfo.host) + "</b> 控制 · 可按 <b>Ctrl+Alt+Shift+X</b> 结束";
+      }
       banner.hidden = false;
       banner.className = "lr-banner";
       banner.innerHTML = '<span>' + dirText + '</span>' +
         '<button type="button" class="lr-text-btn" data-action="open-session">打开会话</button>' +
-        '<button type="button" class="lr-text-btn danger" data-action="disconnect-active">断开</button>';
+        (activeInfo.direction === "in"
+          ? '<button type="button" class="lr-text-btn danger" data-action="disconnect-active">断开</button>'
+          : '<button type="button" class="lr-text-btn danger" data-action="disconnect-all">全部断开</button>');
     } else {
       banner.hidden = true;
       banner.innerHTML = "";
@@ -272,14 +301,14 @@
 
   function historyRow(h, isDevicePage) {
     var online = Boolean(h.online);
-    var activeInfo = active();
-    var isActive = activeInfo && activeInfo.direction === "out" && activeInfo.peerId && activeInfo.peerId === h.id;
+    var liveSession = activeForPeer(h.id);
+    var isActive = Boolean(liveSession);
     var name = h.name || h.host || "未知设备";
     var initial = String(name).slice(0, 1).toUpperCase();
     var modeText = h.authMode === "fixed" ? "固定密码" : "临时密码";
     // 控制中时按钮直接变成“断开”，不要只给一个禁用的“控制中”按钮。
     var btnText = isActive ? "断开" : online ? "立即连接" : "尝试连接";
-    var btnAction = isActive ? "disconnect-active" : "history-connect";
+    var btnAction = isActive ? "disconnect-peer" : "history-connect";
     var btnClass = isActive ? "lr-ghost danger" : "lr-ghost";
     return '<div class="lr-hist-row" data-history-id="' + esc(h.id) + '">' +
       '<div class="lr-hist-avatar">' + esc(initial) + '</div>' +
@@ -290,7 +319,7 @@
       (isActive ? "控制中" : online ? "在线" : "离线") + '</span>' +
       '<span class="lr-hist-tag">' + modeText + '</span>' +
       '<button type="button" class="' + btnClass + '" data-action="' + btnAction + '"' +
-      (isActive ? ' title="断开当前远控会话"' : '') + '>' + btnText + '</button>' +
+      (isActive ? ' data-session="' + esc(liveSession.sessionId) + '" title="断开这台设备的远控"' : '') + '>' + btnText + '</button>' +
       '<button type="button" class="lr-icon-btn small" data-action="history-remove" title="删除这条历史"><svg><use href="#i-trash"></use></svg></button>' +
       '</div>';
   }
@@ -313,17 +342,18 @@
         '<strong>附近还没有发现设备</strong><span>确认双方在同一局域网、对方已开启远控服务；也可以直接输入 IP 连接。</span></div>';
       return;
     }
-    var activeInfo = active();
     grid.innerHTML = peers.map(function (p) {
-      var isActive = activeInfo && activeInfo.direction === "out" && activeInfo.peerId && activeInfo.peerId === p.id;
+      var liveSession = activeForPeer(p.id);
+      var isActive = Boolean(liveSession);
       return '<div class="lr-peer-card" data-peer-id="' + esc(p.id) + '">' +
         '<div class="lr-peer-icon"><svg><use href="#i-monitor"></use></svg></div>' +
         '<div class="lr-peer-main"><strong>' + esc(p.name || "局域网设备") + '</strong><span>' +
         esc(p.host || "") + ":" + esc(p.port || 45931) + '</span></div>' +
         (isActive ? '<span class="lr-hist-state online"><i class="lr-dot ok"></i>控制中</span>' : '') +
         '<button type="button" class="lr-ghost' + (isActive ? " danger" : "") + '" data-action="' +
-        (isActive ? "disconnect-active" : "peer-connect") + '"' +
-        (isActive ? ' title="断开当前远控会话"' : '') + '>' + (isActive ? "断开" : "连接") + '</button>' +
+        (isActive ? "disconnect-peer" : "peer-connect") + '"' +
+        (isActive ? ' data-session="' + esc(liveSession.sessionId) + '" title="断开这台设备的远控"' : '') +
+        '>' + (isActive ? "断开" : "连接") + '</button>' +
         '</div>';
     }).join("");
   }
@@ -454,11 +484,13 @@
         toast((p && p.direction === "out" ? "已连接到 " : "已接受来自 ") + ((p && p.peerName) || "设备") + " 的远控");
       },
       "session-end": function (p) {
-        if (p && p.direction === "out" && (!state.sessionWindowId || p.sessionId === state.sessionWindowId)) {
-          closeSessionWindow();
+        // 会话窗口自己管理标签：某台断开只关那一个标签，全部结束才关窗口。
+        // 主面板这里只负责刷新状态，不再主动关窗（否则会误杀其它标签）。
+        if (p && p.direction === "out" && state.sessionWindowId && p.sessionId === state.sessionWindowId) {
+          state.sessionWindowId = "";
         }
         void refresh(true);
-        toast("远控会话已结束" + (p && p.reason ? "：" + p.reason : ""));
+        toast("远控会话已结束" + (p && p.peerName ? " · " + p.peerName : "") + (p && p.reason ? "：" + p.reason : ""));
       },
       audit: function (p) {
         if (state.status && p && p.entry) {
@@ -824,13 +856,40 @@
     }
   }
 
+  async function disconnectSession(sessionId) {
+    if (!sessionId) return;
+    try {
+      await call("remote.disconnect", { sessionId: sessionId });
+      await refresh(true);
+      toast("已断开这台设备");
+    } catch (e) {
+      toast("断开失败：" + errorText(e), true);
+    }
+  }
+
   async function disconnectActive() {
     var a = active();
     if (!a) return;
+    if (a.direction === "out") {
+      await disconnectSession(a.sessionId);
+      return;
+    }
     try {
       await call("remote.disconnect", { sessionId: a.sessionId });
       await refresh(true);
       toast("已断开远控会话");
+    } catch (e) {
+      toast("断开失败：" + errorText(e), true);
+    }
+  }
+
+  async function disconnectAll() {
+    var list = actives();
+    if (!list.length) return;
+    try {
+      await call("remote.disconnectAll", {});
+      await refresh(true);
+      toast(list.length > 1 ? "已断开全部 " + list.length + " 台设备" : "已断开远控会话");
     } catch (e) {
       toast("断开失败：" + errorText(e), true);
     }
@@ -942,6 +1001,11 @@
       if (action === "regen-code") { void regenerateCode(); return; }
       if (action === "open-session") { void openActiveSession(); return; }
       if (action === "disconnect-active") { void disconnectActive(); return; }
+      if (action === "disconnect-all") { void disconnectAll(); return; }
+      if (action === "disconnect-peer") {
+        void disconnectSession(target.getAttribute("data-session"));
+        return;
+      }
       if (action === "history-remove") {
         var hid = target.closest("[data-history-id]");
         if (hid) void removeHistory(hid.getAttribute("data-history-id"));

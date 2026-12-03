@@ -37,7 +37,7 @@ import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS, CAPTURE_FPS_OPTIONS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.17";
+const PLUGIN_VERSION = "1.0.18";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -75,16 +75,31 @@ let screen = { width: 0, height: 0 };
 let helperReady = false;
 let discovery = null;
 let server = null;
-let activeOut = null;
 let statusError = null;
 let readyStarted = false;
 let shuttingDown = false;
 let rotateTimer = null;
 
+/**
+ * 主动远控会话集合：sessionId -> out。
+ *
+ * 1.0.18 起支持「一个窗口多个标签」，因此不能再有单个 activeOut；
+ * UI 用 sessionId 指定操作哪一路，未指定的旧调用回退到最近建立的一路。
+ */
+const outs = new Map();
+/** 会话窗口最近一次心跳上报的 sessionId -> 时间（窗口崩溃时用来收尸）。 */
+let viewerAlive = { seen: false, at: 0, last: new Map() };
+let reapTimer = null;
+
+/** 同时在线的主动会话上限：每个会话约 2 个 loopback 端口 + 一条 TCP 连接。 */
+const MAX_OUT_SESSIONS = 8;
+/** 会话窗口多久没上报心跳就把没被上报的会话视为孤儿。 */
+const VIEWER_ALIVE_GRACE_MS = 12000;
+
 const helperLog = (level, message) => log(level, `helper: ${message}`);
 const keyboardHook = new KeyboardHook((level, message) => log(level, `keyboard: ${message}`));
 keyboardHook.on("exit", () => {
-  if (activeOut) activeOut.keyboardNative = false;
+  for (const out of outs.values()) out.keyboardNative = false;
   notify("keyboard-capture", { active: false });
   notifyStatus();
 });
@@ -93,8 +108,23 @@ function sessionLive(session) {
   return Boolean(session && !session.closed);
 }
 
-function liveActiveOut() {
-  return sessionLive(activeOut) ? activeOut : null;
+function liveOuts() {
+  return [...outs.values()].filter((o) => sessionLive(o.session));
+}
+
+function outById(sessionId) {
+  const wanted = String(sessionId || "");
+  if (!wanted) return null;
+  const out = outs.get(wanted);
+  return out && sessionLive(out.session) ? out : null;
+}
+
+/** sessionId 为空时回退到最近建立的一路，兼容旧版会话窗口。 */
+function resolveOut(sessionId) {
+  const wanted = String(sessionId || "");
+  if (wanted) return outById(wanted);
+  const list = liveOuts().sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  return list[0] || null;
 }
 
 function requestQualityChange(out, preset, fps) {
@@ -164,29 +194,53 @@ function requestDisplayChange(out, displayId) {
 }
 
 /**
- * 清理已经不存在的主动会话。activeOut 必须和“会话对象仍存活”绑定，
- * 不能因为历史记录、上次连接或 close 事件漏掉就一直显示“控制中”。
+ * 关闭一路主动会话：从集合摘除、停掉画面网关、通知 UI 关掉对应标签。
+ * 键盘钩子是全局的，只有绑定在「当前接管的那一路」上时才释放。
  */
-function clearActiveOut(reason, onlySession = null) {
-  const cur = activeOut;
-  if (!cur) return false;
-  if (onlySession && cur.session !== onlySession) return false;
-  keyboardHook.stop();
-  activeOut = null;
-  void cur.hub?.stop();
+function closeOut(out, reason) {
+  if (!out || !out.session) return false;
+  const id = out.session.sessionId;
+  if (outs.get(id) !== out) return false;
+  outs.delete(id);
+  if (out.keyboardNative) {
+    out.keyboardNative = false;
+    keyboardHook.stop();
+    notify("keyboard-capture", { active: false });
+  }
+  void out.hub?.stop();
   notify("session-end", {
     direction: "out",
-    sessionId: cur.session.sessionId,
-    peerName: cur.peerName,
+    sessionId: id,
+    peerName: out.peerName,
+    peerId: out.peerId,
     reason,
   });
   notifyStatus();
   return true;
 }
 
-function reapStaleActiveOut() {
-  if (activeOut && !sessionLive(activeOut.session)) {
-    clearActiveOut("远控会话已结束");
+function reapStaleOuts() {
+  for (const out of [...outs.values()]) {
+    if (!sessionLive(out.session)) closeOut(out, "远控会话已结束");
+  }
+}
+
+/**
+ * 会话窗口心跳：窗口每次上报当前仍在显示的 sessionId 列表。
+ * 窗口崩溃/被强杀时不会再上报，超过宽限期仍未出现的会话自动断开，
+ * 避免后台留下幽灵会话。刚建立的会话不参与回收。
+ */
+function reapOrphans() {
+  if (!viewerAlive.seen) return;
+  const now = Date.now();
+  for (const out of [...outs.values()]) {
+    const id = out.session.sessionId;
+    const seenAt = viewerAlive.last.get(id) || 0;
+    // 只要在宽限期内被任一窗口上报过就保留；刚建立的会话也先留着。
+    if (now - seenAt < VIEWER_ALIVE_GRACE_MS) continue;
+    if (now - (out.startedAt || 0) < VIEWER_ALIVE_GRACE_MS) continue;
+    out.session.close("会话窗口已关闭");
+    closeOut(out, "会话窗口已关闭");
   }
 }
 
@@ -206,6 +260,7 @@ function addresses() {
 
 function publicHistory() {
   const peers = new Map((discovery ? discovery.snapshot() : []).map((p) => [p.id, p]));
+  const livePeerIds = new Set(liveOuts().map((o) => o.peerId).filter(Boolean));
   return history.map((h) => {
     const live = peers.get(h.id);
     return {
@@ -213,7 +268,7 @@ function publicHistory() {
       name: h.name,
       host: live?.host || h.host,
       port: live?.port || h.port,
-      online: Boolean(live) || Boolean(activeOut && sessionLive(activeOut.session) && activeOut.peerId === h.id),
+      online: Boolean(live) || livePeerIds.has(h.id),
       identityPub: Boolean(h.identityPub),
       authMode: h.authMode,
       passwordEpoch: h.passwordEpoch,
@@ -227,19 +282,23 @@ function publicHistory() {
   });
 }
 
+function outSnapshot(out) {
+  return {
+    direction: "out",
+    sessionId: out.session.sessionId,
+    peerName: out.peerName,
+    peerId: out.peerId,
+    host: out.host,
+    port: out.port,
+    startedAt: out.startedAt,
+    display: out.session.display || null,
+  };
+}
+
 function activeSnapshot() {
-  reapStaleActiveOut();
-  if (sessionLive(activeOut)) {
-    return {
-      direction: "out",
-      sessionId: activeOut.session.sessionId,
-      peerName: activeOut.peerName,
-      peerId: activeOut.peerId,
-      host: activeOut.host,
-      startedAt: activeOut.startedAt,
-      display: activeOut.session.display || null,
-    };
-  }
+  reapStaleOuts();
+  const list = liveOuts().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
+  if (list.length) return outSnapshot(list[0]);
   if (server?.active && !server.active.closed) {
     return {
       direction: "in",
@@ -251,6 +310,14 @@ function activeSnapshot() {
     };
   }
   return null;
+}
+
+/** 所有主动会话（按建立时间排序），供 UI 渲染标签/多会话提示。 */
+function outSnapshotList() {
+  reapStaleOuts();
+  return liveOuts()
+    .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))
+    .map(outSnapshot);
 }
 
 function status() {
@@ -277,6 +344,8 @@ function status() {
     history: publicHistory(),
     peers: discovery ? discovery.snapshot() : [],
     active: activeSnapshot(),
+    actives: outSnapshotList(),
+    activeCount: liveOuts().length,
     audit: audit.slice(0, 30),
   };
 }
@@ -436,9 +505,45 @@ async function targetFromParams(params) {
 }
 
 async function doConnect(params) {
-  if (activeSnapshot()) throw Object.assign(new Error("本机已有一个远控会话，请先断开"), { code: "E_LOCAL_BUSY" });
-  const target = await targetFromParams(params);
+  reapStaleOuts();
   const p = params || {};
+  // 同一台设备只保留一个标签：重复连接只会得到两条相同画面，反而分不清键鼠发往哪里。
+  // 这个判断必须在握手之前做——对方已经在本机的控制下，再握手只会回 E_DEVICE_BUSY，
+  // 用户看到的就成了“对方被别的设备控制”，反而误导。
+  const wantPeer = String(p.peerId || "");
+  const wantHost = String(p.host || "");
+  const wantPort = Number(p.port) || 0;
+  const dupEarly = liveOuts().find((o) => (
+    (wantPeer && o.peerId === wantPeer) ||
+    (!wantPeer && wantHost && o.host === wantHost && (!wantPort || o.port === wantPort))
+  ));
+  if (dupEarly) {
+    return {
+      ok: false,
+      code: "E_ALREADY_CONNECTED",
+      message: `已经连接到 ${dupEarly.peerName || wantHost}，请直接在会话窗口切换标签`,
+      sessionId: dupEarly.session.sessionId,
+    };
+  }
+  if (liveOuts().length >= MAX_OUT_SESSIONS) {
+    return {
+      ok: false,
+      code: "E_TOO_MANY",
+      message: `同时最多连接 ${MAX_OUT_SESSIONS} 台设备，请先断开一个标签`,
+    };
+  }
+  const target = await targetFromParams(params);
+  if (target.peerId) {
+    const dup = liveOuts().find((o) => o.peerId === target.peerId);
+    if (dup) {
+      return {
+        ok: false,
+        code: "E_ALREADY_CONNECTED",
+        message: `已经连接到 ${dup.peerName || target.peerName}，请直接在会话窗口切换标签`,
+        sessionId: dup.session.sessionId,
+      };
+    }
+  }
   const password = String(p.password ?? "");
   let authKey = null;
   // 用户这次显式输入了新密码时优先用新密码；否则才用历史里 DPAPI 保护的凭据。
@@ -496,9 +601,22 @@ async function doConnect(params) {
   });
   session.on("warn", (m) => log("warn", m));
 
+  // 先占位，保证 hub 的回调里能按 session 找到自己这一路。
+  const out = {
+    session,
+    hub: null,
+    urls: null,
+    peerId: session.peer?.id || target.peerId || "",
+    peerName: session.peer?.name || target.peerName,
+    host: target.host,
+    port: target.port,
+    startedAt: Date.now(),
+    authKey,
+  };
+
   const hub = new SessionHub({
     onInput: (data) => {
-      if (!activeOut || activeOut.session !== session) return false;
+      if (!sessionLive(session)) return false;
       if (!data || typeof data !== "object") return false;
       if (data.t === "mouse") {
         return session.sendInput({
@@ -516,9 +634,11 @@ async function doConnect(params) {
       return false;
     },
     onDisconnect: () => session.close("用户从会话窗口断开"),
-    onNoViewers: () => session.close("会话窗口已关闭"),
+    // 多标签后，后台标签本来就没有 MJPEG 连接，不能用“无查看器”判死；
+    // 窗口崩溃由 remote.alive 心跳兜底。
+    onNoViewers: null,
     getState: () => ({
-      ok: Boolean(activeOut && activeOut.session === session && sessionLive(session)),
+      ok: sessionLive(session),
       sessionId: session.sessionId,
       peerName: session.peer?.name || target.peerName,
       width: session.screen.width,
@@ -527,28 +647,18 @@ async function doConnect(params) {
       displays: session.displays,
     }),
   });
+  out.hub = hub;
   const urls = await hub.start();
-  // 先登记 activeOut，再启动读循环：否则 socket 在 attach 前后立刻关闭时，
-  // onClose 会因为 activeOut 还没赋值而漏掉，留下一个永远“控制中”的幽灵会话。
-  activeOut = {
-    session,
-    hub,
-    urls,
-    peerId: session.peer?.id || target.peerId || "",
-    peerName: session.peer?.name || target.peerName,
-    host: target.host,
-    port: target.port,
-    startedAt: Date.now(),
-    authKey: authKey,
-  };
+  out.urls = urls;
+  outs.set(session.sessionId, out);
   session.attach({
     onFrame: (frame) => hub.setFrame(frame),
     onClose: (reason) => {
-      clearActiveOut(reason, session);
+      closeOut(out, reason);
     },
   });
   if (!sessionLive(session)) {
-    clearActiveOut("远控会话建立后立即结束", session);
+    closeOut(out, "远控会话建立后立即结束");
     return { ok: false, code: "E_SESSION_CLOSED", message: "远控会话已结束，请重新连接" };
   }
 
@@ -586,6 +696,7 @@ async function doConnect(params) {
   });
   return {
     ok: true,
+    sessionId: session.sessionId,
     session: {
       sessionId: session.sessionId,
       peerName: session.peer?.name || target.peerName,
@@ -660,6 +771,14 @@ async function handle(id, method, params) {
           rotateTempPassword(cfg);
         }
         beginRotateTimer();
+        // 会话窗口心跳回收：窗口崩溃后不让会话在后台挂死。
+        if (!reapTimer) {
+          reapTimer = setInterval(() => {
+            reapStaleOuts();
+            reapOrphans();
+          }, 4000);
+          reapTimer.unref?.();
+        }
         helper = new Helper(helperLog);
         helper.on("event", (msg) => {
           if (msg && msg.event === "stop_control") {
@@ -783,10 +902,56 @@ async function handle(id, method, params) {
       return;
     }
 
+    case "remote.sessions": {
+      reapStaleOuts();
+      const list = liveOuts()
+        .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))
+        .map((out) => ({
+          sessionId: out.session.sessionId,
+          peerName: out.peerName,
+          peerId: out.peerId,
+          host: out.host,
+          port: out.port,
+          startedAt: out.startedAt,
+          screen: out.session.screen,
+          display: out.session.display,
+          displays: out.session.displays,
+          quality: out.session.quality,
+          cursorOverlay: out.session.cursorOverlay === true,
+          ...out.urls,
+        }));
+      result(id, { ok: true, sessions: list });
+      return;
+    }
+
+    case "remote.alive": {
+      const ids = Array.isArray(params?.sessionIds) ? params.sessionIds.map(String) : [];
+      const now = Date.now();
+      viewerAlive.seen = true;
+      viewerAlive.at = now;
+      for (const sid of ids) viewerAlive.last.set(sid, now);
+      // 清掉早就断开的历史 id，避免这张表越积越大。
+      for (const [sid, ts] of viewerAlive.last) {
+        if (now - ts > VIEWER_ALIVE_GRACE_MS * 4) viewerAlive.last.delete(sid);
+      }
+      reapOrphans();
+      result(id, { ok: true, count: liveOuts().length });
+      return;
+    }
+
+    case "remote.disconnectAll": {
+      const list = liveOuts();
+      for (const out of list) {
+        out.session.close("会话窗口已关闭");
+        closeOut(out, "会话窗口已关闭");
+      }
+      result(id, { ok: true, closed: list.length });
+      return;
+    }
+
     case "remote.sessionInfo": {
-      const idParam = String(params?.sessionId ?? "");
-      const out = liveActiveOut();
-      if (!out || (idParam && out.session.sessionId !== idParam)) {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
       }
@@ -797,6 +962,7 @@ async function handle(id, method, params) {
         peerId: out.peerId,
         host: out.host,
         port: out.port,
+        startedAt: out.startedAt,
         screen: out.session.screen,
         display: out.session.display,
         displays: out.session.displays,
@@ -808,7 +974,7 @@ async function handle(id, method, params) {
     }
 
     case "remote.setDisplay": {
-      const out = liveActiveOut();
+      const out = resolveOut(params?.sessionId);
       if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
@@ -820,7 +986,7 @@ async function handle(id, method, params) {
     }
 
     case "remote.setQuality": {
-      const out = liveActiveOut();
+      const out = resolveOut(params?.sessionId);
       if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
@@ -834,20 +1000,22 @@ async function handle(id, method, params) {
     }
 
     case "remote.keyboardCaptureStart": {
-      const out = liveActiveOut();
+      const out = resolveOut(params?.sessionId);
       if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
       }
       if (!out.keyboardNative || !keyboardHook.active) {
         const r = await keyboardHook.start((key) => {
-          if (!activeOut || activeOut.session !== out.session || !sessionLive(out.session)) return;
+          if (!sessionLive(out.session) || !out.keyboardNative) return;
           out.session.sendInput({ t: "key", vk: Number(key.vk) || 0, down: Boolean(key.down) });
         });
         if (!r.ok) {
           result(id, r);
           return;
         }
+        // 全局只能接管一套键盘：切换标签时旧的一路自动失效。
+        for (const other of outs.values()) other.keyboardNative = false;
         out.keyboardNative = true;
       }
       notify("keyboard-capture", { active: true });
@@ -857,8 +1025,10 @@ async function handle(id, method, params) {
     }
 
     case "remote.keyboardCaptureStop": {
+      const out = resolveOut(params?.sessionId);
       keyboardHook.stop();
-      if (activeOut) activeOut.keyboardNative = false;
+      for (const other of outs.values()) other.keyboardNative = false;
+      if (out) out.keyboardNative = false;
       notify("keyboard-capture", { active: false });
       notifyStatus();
       result(id, { ok: true, active: false });
@@ -866,7 +1036,7 @@ async function handle(id, method, params) {
     }
 
     case "remote.frame": {
-      const out = liveActiveOut();
+      const out = resolveOut(params?.sessionId);
       if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
@@ -894,7 +1064,7 @@ async function handle(id, method, params) {
     }
 
     case "remote.input": {
-      const out = liveActiveOut();
+      const out = resolveOut(params?.sessionId);
       if (!out) {
         result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
         return;
@@ -911,9 +1081,10 @@ async function handle(id, method, params) {
 
     case "remote.disconnect": {
       const idParam = String(params?.sessionId ?? "");
-      const out = liveActiveOut();
-      if (out && (!idParam || out.session.sessionId === idParam)) {
+      const out = idParam ? outById(idParam) : resolveOut("");
+      if (out) {
         out.session.close("用户主动断开");
+        closeOut(out, "用户主动断开");
         result(id, { ok: true });
         return;
       }
@@ -922,9 +1093,10 @@ async function handle(id, method, params) {
         result(id, { ok: true });
         return;
       }
-      // 会话对象已结束但状态残留时，点击“断开”也应该把它清掉。
-      if (activeOut && (!idParam || activeOut.session.sessionId === idParam)) {
-        clearActiveOut("远控会话已结束");
+      // 会话对象已结束但状态残留时，也应该清掉它。
+      const stale = idParam ? outs.get(idParam) : null;
+      if (stale) {
+        closeOut(stale, "远控会话已结束");
         result(id, { ok: true });
         return;
       }
@@ -1003,8 +1175,17 @@ async function shutdown(reason) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(rotateTimer);
+  clearInterval(reapTimer);
+  reapTimer = null;
   try {
-    if (activeOut) activeOut.session.close("后台退出");
+    for (const out of [...outs.values()]) {
+      try {
+        out.session.close("后台退出");
+      } catch {
+        /* ignore */
+      }
+    }
+    outs.clear();
     await stopServices();
     if (helper) await helper.stop();
   } catch (e) {

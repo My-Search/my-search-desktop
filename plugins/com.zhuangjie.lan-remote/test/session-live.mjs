@@ -165,7 +165,13 @@ const fallbackHtml = makeHtml(fallbackInfo, {
 
 const server = createServer(async (req, res) => {
   try {
-    const u = decodeURIComponent((req.url || "/").split("?")[0]);
+    const rawUrl = req.url || "/";
+    const u = decodeURIComponent(rawUrl.split("?")[0]);
+    if (u === "/" && rawUrl.includes("tabs=1") && tabsHtml) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(tabsHtml);
+      return;
+    }
     if (u === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(html); return; }
     if (u === "/fallback") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(fallbackHtml); return; }
     if (u === "/ui/session.js") { res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }); res.end(sessionJs); return; }
@@ -174,6 +180,8 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
+/** 多标签页面的 HTML，在 server 启动后按需填充；路由用 ?tabs=1 区分。 */
+let tabsHtml = "";
 
 const candidates = [
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -291,6 +299,172 @@ if (!fallbackWidth) throw new Error("兼容画面未渲染");
 console.log("errors", errors);
 if (errors.length) throw new Error("页面异常: " + errors.join(" | "));
 console.log("PASS MJPEG + 跨端口 POST 输入 + JSON-RPC 兼容画面");
+
+/* ================= 多会话标签 ================= */
+console.log("multi: 再起一台被控端 C，让 B 同时连 A 和 C");
+const dataC = path.join(root, "test/.tmp-live-c");
+rmSync(dataC, { recursive: true, force: true });
+mkdirSync(dataC, { recursive: true });
+const cCfg = defaultConfig();
+cCfg.deviceName = "实时被控端C";
+cCfg.listenPort = 47631;
+cCfg.udpPort = 47630;
+writeFileSync(path.join(dataC, "config.json"), JSON.stringify(cCfg, null, 2));
+const C = startBackend(dataC, "C");
+await C.call("init", {});
+const stC = await C.call("status");
+const ctlC = stC.result.control;
+
+const dup = await B.call("remote.connect", {
+  host: "127.0.0.1",
+  port: stA.result.service.listenPort,
+  code: ctl.code,
+  authMode: "temp",
+  password: ctl.tempPassword,
+});
+console.log("duplicate peer", dup.result);
+if (!dup.result || dup.result.ok || dup.result.code !== "E_ALREADY_CONNECTED") {
+  throw new Error("同一台设备重复连接没有被拒绝");
+}
+
+const conn2 = await B.call("remote.connect", {
+  host: "127.0.0.1",
+  port: stC.result.service.listenPort,
+  code: ctlC.code,
+  authMode: "temp",
+  password: ctlC.tempPassword,
+});
+if (!conn2.result || !conn2.result.ok) throw new Error("第二台设备连接失败: " + JSON.stringify(conn2.result));
+
+const sessionsRes = await B.call("remote.sessions");
+const two = sessionsRes.result.sessions || [];
+console.log("remote.sessions", two.map((s) => `${s.peerName}:${String(s.sessionId).slice(0, 6)}`));
+if (two.length !== 2) throw new Error("remote.sessions 没有返回两路会话");
+const ids = two.map((s) => s.sessionId);
+if (!ids.includes(sessionInfo.sessionId) || !ids.includes(conn2.result.sessionId)) throw new Error("会话 id 不匹配");
+
+const stB2 = await B.call("status");
+if (!stB2.result.actives || stB2.result.actives.length !== 2 || stB2.result.activeCount !== 2) {
+  throw new Error("status.actives 数量不对");
+}
+for (const s of two) {
+  let f = null;
+  for (let i = 0; i < 12; i += 1) {
+    f = await B.call("remote.frame", { sessionId: s.sessionId, seq: -1 });
+    if (f.result && f.result.ok && f.result.jpeg) break;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (!f.result || !f.result.ok) throw new Error("按 sessionId 取帧失败: " + s.peerName);
+}
+
+await B.call("remote.disconnect", { sessionId: sessionInfo.sessionId });
+const stB3 = await B.call("status");
+console.log("after disconnect one", stB3.result.actives.map((a) => a.peerName));
+if (stB3.result.actives.length !== 1 || stB3.result.actives[0].sessionId !== conn2.result.sessionId) {
+  throw new Error("按会话断开没有只关掉一路");
+}
+
+// 补回 A，用于渲染两标签的界面验证
+const conn3 = await B.call("remote.connect", {
+  host: "127.0.0.1",
+  port: stA.result.service.listenPort,
+  code: ctl.code,
+  authMode: "temp",
+  password: ctl.tempPassword,
+});
+if (!conn3.result || !conn3.result.ok) throw new Error("补连 A 失败: " + JSON.stringify(conn3.result));
+const tabsSessions = (await B.call("remote.sessions")).result.sessions || [];
+if (tabsSessions.length !== 2) throw new Error("标签页测试需要两路会话");
+
+tabsHtml = `<!doctype html><html><head><meta charset="utf-8"><style>${sessionCss}</style></head>
+<body style="margin:0;background:#05070c"><div id="plugin-window-root">${sessionHtml}</div>
+<script>
+window.__sessions = ${JSON.stringify(tabsSessions)};
+window.__ready = false;
+var ms = {
+  backend: {
+    call: function (method, params) {
+      if (method === "remote.sessions") return Promise.resolve({ ok: true, sessions: window.__sessions, count: 2 });
+      if (method === "remote.sessionInfo") {
+        var id = params && params.sessionId;
+        var hit = null;
+        for (var i = 0; i < window.__sessions.length; i += 1) if (window.__sessions[i].sessionId === id) hit = window.__sessions[i];
+        if (!hit) hit = window.__sessions[0];
+        return Promise.resolve(Object.assign({ ok: true }, hit));
+      }
+      if (method === "remote.frame") return Promise.resolve({ ok: false, code: "E_NO_FRAME" });
+      return Promise.resolve({ ok: true });
+    },
+    onNotification: function () { return function () {}; }
+  }
+};
+(async function(){
+  var code = await (await fetch("/ui/session.js")).text();
+  var run = new Function("ms", "env", "plugin", "host", "keyword", "inputValue", "onSubKeyword", "md2html", "openExternal", code);
+  run(ms, {}, { id: "com.zhuangjie.lan-remote" }, document.getElementById("plugin-window-root"), "", "", function(){}, function(x){return x;}, function(){});
+  window.__ready = true;
+})();
+</script></body></html>`;
+
+const created2 = await S("Target.createTarget", { url: "about:blank" });
+const tabTarget = created2.result.targetId;
+const attached2 = await S("Target.attachToTarget", { targetId: tabTarget, flatten: true });
+const tabSession = attached2.result.sessionId;
+await S("Runtime.enable", {}, tabSession);
+await S("Page.enable", {}, tabSession);
+await S("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, tabSession);
+async function evTab(expression, awaitPromise = true) {
+  const r = await S("Runtime.evaluate", { expression, returnByValue: true, awaitPromise }, tabSession);
+  if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "evaluate failed");
+  return r.result.result.value;
+}
+async function waitTab(expr, timeout = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await evTab(expr)) return;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  throw new Error("等待超时: " + expr);
+}
+const tabsBase = base.replace(/\/$/, "");
+server.on("request", () => {});
+// 复用同一个 server：给 /tabs 增加路由需要重启；这里改用 data URL 不现实，
+// 直接把页面挂到已有 server 上（新增路由在 listen 之前已固定，故用 query 参数区分）。
+await S("Page.navigate", { url: tabsBase + "/?tabs=1" }, tabSession);
+await waitTab("window.__ready === true", 15000);
+
+const tabCount = await evTab("document.querySelectorAll('.s-tab[data-tab]').length");
+const tabsHidden = await evTab("document.getElementById('s-tabs').hidden");
+const peerText = await evTab("document.getElementById('s-peer').textContent");
+console.log("tabs", tabCount, "hidden", tabsHidden, "peer", peerText);
+if (tabsHidden || tabCount !== 2) throw new Error("会话窗口没有渲染两个标签");
+const firstName = tabsSessions[0].peerName;
+const clicked = await evTab(`(function(){
+  var el = document.querySelector('.s-tab[data-tab="${tabsSessions[0].sessionId}"]');
+  if (!el) return false;
+  el.click();
+  return true;
+})()`);
+if (!clicked) throw new Error("找不到第一个标签");
+await waitTab(`document.getElementById('s-peer').textContent === ${JSON.stringify(firstName)}`, 8000);
+await waitTab("document.getElementById('s-stream').width > 0", 15000);
+console.log("switched to", await evTab("document.getElementById('s-peer').textContent"), await evTab("document.getElementById('s-stream').width"));
+// 留一张多标签界面截图，便于人工核对标签栏样式。
+const shot = await S("Page.captureScreenshot", { format: "png" }, tabSession);
+if (shot.result && shot.result.data) {
+  const shotPath = path.join(root, "test/_shot-lan-remote-tabs.png");
+  writeFileSync(shotPath, Buffer.from(shot.result.data, "base64"));
+  console.log("tabs screenshot", shotPath);
+}
+
+const allGone = await B.call("remote.disconnectAll", {});
+console.log("disconnectAll", allGone.result);
+const stB4 = await B.call("status");
+if (stB4.result.actives.length !== 0 || stB4.result.activeCount !== 0) throw new Error("disconnectAll 后仍有会话");
+const none = await B.call("remote.sessions");
+if ((none.result.sessions || []).length !== 0) throw new Error("disconnectAll 后 remote.sessions 不为空");
+console.log("PASS 多会话标签：并发两路 + 按会话断开 + 全部断开");
+
 await B.call("remote.disconnect", {});
 A.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "deactivate" }) + "\n");
 B.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "deactivate" }) + "\n");

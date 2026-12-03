@@ -12,52 +12,66 @@
   if (!root) return;
   var $ = function (id) { return document.getElementById(id); };
 
-  var state = {
-    info: null,
-    inputUrl: "",
-    streamUrl: "",
-    screen: { width: 0, height: 0 },
-    display: null,
-    displays: [],
-    quality: "hd",
-    fps: 60,
-    cursorOverlay: false,
-    qualityBusy: false,
-    displayBusy: false,
-    keyboardNative: false,
-    keyboardWanted: true,
-    keyboardBusy: false,
-    focused: document.hasFocus(),
-    startedAt: 0,
-    ended: false,
-    loading: true,
-    streamStarted: false,
-    errorCount: 0,
-    retryCount: 0,
-    lastMoveAt: 0,
-    pendingMove: null,
-    moveInFlight: false,
-    moveTimer: null,
+  function freshState() {
+    return {
+      info: null,
+      inputUrl: "",
+      streamUrl: "",
+      screen: { width: 0, height: 0 },
+      display: null,
+      displays: [],
+      quality: "hd",
+      fps: 60,
+      cursorOverlay: false,
+      qualityBusy: false,
+      displayBusy: false,
+      keyboardNative: false,
+      keyboardWanted: true,
+      keyboardBusy: false,
+      focused: document.hasFocus(),
+      startedAt: 0,
+      ended: false,
+      loading: true,
+      streamStarted: false,
+      errorCount: 0,
+      retryCount: 0,
+      lastMoveAt: 0,
+      pendingMove: null,
+      moveInFlight: false,
+      moveTimer: null,
+      loadTimer: null,
+      fallback: false,
+      fallbackSeq: -1,
+      fallbackTimer: null,
+      fallbackStartedAt: 0,
+      streamAbort: null,
+      streamToken: 0,
+      painting: false,
+      pendingFrame: null,
+      frameWidth: 0,
+      frameHeight: 0,
+      hasFullFrame: false,
+      ctx: null,
+      objectUrl: "",
+      pressed: Object.create(null),
+      offs: [],
+      toastTimer: null,
+    };
+  }
+
+  /** 一个标签 = 一台被控设备 + 它自己的一份连接状态。 */
+  var tabs = new Map();
+  /** 当前标签的状态；切标签时整体替换，所有共用函数自然跟着切换。 */
+  var state = freshState();
+  var activeId = "";
+  /** 想接管键盘的意愿是全局的：切标签后继续对新设备生效。 */
+  var keyboardWanted = true;
+
+  var view = {
+    aliveTimer: null,
     pollTimer: null,
-    loadTimer: null,
-    fallback: false,
-    fallbackSeq: -1,
-    fallbackTimer: null,
-    fallbackStartedAt: 0,
-    streamAbort: null,
-    streamToken: 0,
-    closeTimer: null,
-    closeStarted: false,
-    painting: false,
-    pendingFrame: null,
-    frameWidth: 0,
-    frameHeight: 0,
-    hasFullFrame: false,
-    ctx: null,
-    objectUrl: "",
-    pressed: Object.create(null),
-    offs: [],
-    toastTimer: null,
+    bootInfo: null,
+    switching: false,
   };
 
   function call(method, params) {
@@ -79,8 +93,8 @@
     el.hidden = false;
     el.className = "s-toast" + (bad ? " bad" : "");
     el.textContent = String(text || "");
-    clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(function () {
+    clearTimeout(view.toastTimer);
+    view.toastTimer = setTimeout(function () {
       if (document.body.contains(el)) el.hidden = true;
     }, bad ? 4200 : 2600);
   }
@@ -100,6 +114,224 @@
   function setState(text, ok) {
     $("s-state").textContent = text;
     $("s-dot").className = "s-dot " + (ok ? "ok" : "bad");
+  }
+
+  /* ======================= 多设备标签 ======================= */
+
+  function tabTitle(tab) {
+    var info = tab.state.info || {};
+    return info.peerName || info.host || tab.peerName || "远程设备";
+  }
+
+  function tabOf(id) {
+    return tabs.get(String(id || "")) || null;
+  }
+
+  function syncTabs() {
+    var wrap = $("s-tabs");
+    var strip = $("s-tabs-strip");
+    if (!wrap || !strip) return;
+    var list = [...tabs.values()];
+    // 单会话时隐藏标签栏，保持原来的沉浸式观感。
+    wrap.hidden = list.length <= 1;
+    var html = "";
+    for (var i = 0; i < list.length; i += 1) {
+      var tab = list[i];
+      var cls = "s-tab";
+      if (tab.id === activeId) cls += " on";
+      if (tab.state.ended) cls += " ended";
+      else if (tab.state.loading) cls += "";
+      else cls += " live";
+      html += '<div class="' + cls + '" data-tab="' + esc(tab.id) + '" role="tab" title="' + esc(tabTitle(tab)) + '">'
+        + '<span class="s-tab-dot"></span>'
+        + '<span class="s-tab-name">' + esc(tabTitle(tab)) + "</span>"
+        + '<button class="s-tab-close" data-close="' + esc(tab.id) + '" title="断开并关闭这个标签">'
+        + '<svg aria-hidden="true"><use href="#s-close"></use></svg></button>'
+        + "</div>";
+    }
+    html += '<button class="s-tab add" id="s-tab-add" title="在主面板选择另一台设备，会自动加到这个窗口">'
+      + '<svg aria-hidden="true"><use href="#s-plus"></use></svg></button>';
+    strip.innerHTML = html;
+    var active = strip.querySelector('.s-tab.on');
+    if (active && active.scrollIntoView) {
+      try { active.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function bindTabStrip() {
+    var strip = $("s-tabs-strip");
+    if (!strip) return;
+    strip.addEventListener("click", function (e) {
+      var add = e.target.closest ? e.target.closest("#s-tab-add") : null;
+      if (add) {
+        toast("请在主面板再连接一台设备，会自动作为新标签加到这里");
+        return;
+      }
+      var closeBtn = e.target.closest ? e.target.closest("[data-close]") : null;
+      if (closeBtn) {
+        e.stopPropagation();
+        void disconnectTab(closeBtn.getAttribute("data-close"), "已断开该设备");
+        return;
+      }
+      var el = e.target.closest ? e.target.closest("[data-tab]") : null;
+      if (el) activateTab(el.getAttribute("data-tab"));
+    });
+  }
+
+  function makeTab(info) {
+    var tab = {
+      id: String(info.sessionId),
+      peerName: info.peerName || "",
+      state: freshState(),
+    };
+    tab.state.info = info;
+    tab.state.startedAt = Number(info.startedAt) || Date.now();
+    tabs.set(tab.id, tab);
+    return tab;
+  }
+
+  /** 把某一路会话加进窗口；已存在则只切过去。返回是否新建。 */
+  function openTab(info, opts) {
+    if (!info || !info.sessionId) return false;
+    var id = String(info.sessionId);
+    var existed = tabs.has(id);
+    if (!existed) makeTab(info);
+    syncTabs();
+    if (opts && opts.activate === false) return !existed;
+    if (activeId !== id) activateTab(id, { fromStart: true });
+    else if (!existed) applyInfo(info);
+    return !existed;
+  }
+
+  function deactivateCurrent() {
+    if (!state.info) return;
+    // 后台标签不再保留 MJPEG 连接：暂停渲染，但后台会话本身不动。
+    stopFallback();
+    stopStream();
+    clearTimeout(state.loadTimer);
+    clearTimeout(state.moveTimer);
+    state.loadTimer = null;
+    state.moveTimer = null;
+    state.pendingMove = null;
+    state.streamStarted = false;
+    state.loading = true;
+    state.hasFullFrame = false;
+    state.painting = false;
+    state.pendingFrame = null;
+    state.keyboardNative = false;
+    state.focused = false;
+  }
+
+  function resetCanvas() {
+    var canvas = $("s-stream");
+    state.ctx = null;
+    state.frameWidth = 0;
+    state.frameHeight = 0;
+    state.hasFullFrame = false;
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    $("s-cursor").hidden = true;
+  }
+
+  function activateTab(id, opts) {
+    var tab = tabOf(id);
+    if (!tab || tab.id === activeId) {
+      if (tab) syncTabs();
+      return;
+    }
+    var previous = activeId;
+    if (previous) {
+      void stopKeyboardCapture(true);
+      releaseAllKeys();
+      deactivateCurrent();
+    }
+    activeId = tab.id;
+    state = tab.state;
+    state.keyboardWanted = keyboardWanted;
+    state.focused = document.hasFocus();
+    resetCanvas();
+    hideOverlay();
+    $("s-toast").hidden = true;
+    $("s-peer").textContent = tabTitle(tab);
+    $("s-host").textContent = (state.info.host || "") + (state.info.port ? ":" + state.info.port : "");
+    applyInfo(state.info);
+    renderKeyboardState();
+    syncTabs();
+    if (state.ended) {
+      showEnded(state.endReason || "该设备的会话已结束。", { autoClose: false });
+      return;
+    }
+    state.streamStarted = false;
+    state.loading = true;
+    setState("正在切换设备", true);
+    setOverlay("正在切换到 " + tabTitle(tab), "正在重新接收这台设备的画面…", false, true);
+    if (state.info && state.info.streamUrl) {
+      loadStream();
+    } else {
+      void loadInfo(true).then(function () {
+        if (activeId !== tab.id || state.ended) return;
+        if (!state.streamStarted) loadStream();
+      });
+    }
+    focusStage();
+    if (state.focused) void startKeyboardCapture(true);
+  }
+
+  /** 关闭一个标签：先断开那一路，再决定是否关窗口。 */
+  async function disconnectTab(id, reason) {
+    var tab = tabOf(id);
+    if (!tab) return;
+    var sid = tab.id;
+    if (!tab.state.ended) {
+      tab.state.ended = true;
+      tab.state.endReason = reason || "已断开该设备";
+      try {
+        await call("remote.disconnect", { sessionId: sid });
+      } catch (e) { /* ignore */ }
+    }
+    closeTab(sid, reason);
+  }
+
+  function closeTab(id, reason) {
+    var sid = String(id || "");
+    var tab = tabOf(sid);
+    if (!tab) return;
+    if (tab.id === activeId) {
+      void stopKeyboardCapture(true);
+      releaseAllKeys();
+      deactivateCurrent();
+    }
+    tabs.delete(sid);
+    if (!tabs.size) {
+      activeId = "";
+      showEnded(reason || "所有远控会话都已结束。");
+      return;
+    }
+    if (tab.id === activeId) {
+      activeId = "";
+      var next = [...tabs.values()][0];
+      state = freshState();
+      activateTab(next.id, { fromStart: true });
+    }
+    syncTabs();
+  }
+
+  function tabIds() {
+    return [...tabs.keys()];
+  }
+
+  /** 心跳：告诉后台这个窗口还活着、当前显示哪几路会话，防止窗口崩溃后留下幽灵会话。 */
+  function startAlive() {
+    clearInterval(view.aliveTimer);
+    var beat = function () {
+      var ids = tabIds();
+      if (!ids.length) return;
+      void call("remote.alive", { sessionIds: ids }).catch(function () { /* ignore */ });
+    };
+    beat();
+    view.aliveTimer = setInterval(beat, 4000);
   }
 
   function displayLabel(d, index) {
@@ -139,6 +371,7 @@
     state.inputUrl = info.inputUrl || "";
     state.streamUrl = info.streamUrl || "";
     state.screen = info.screen || state.screen;
+    if (info.startedAt) state.startedAt = Number(info.startedAt) || state.startedAt;
     if (!state.displayBusy) {
       state.display = info.display || state.display;
       state.displays = Array.isArray(info.displays) && info.displays.length
@@ -159,6 +392,11 @@
     if (!state.cursorOverlay) $("s-cursor").hidden = true;
     if ($("s-quality")) $("s-quality").value = state.quality;
     if ($("s-fps")) $("s-fps").value = String(state.fps);
+    var tab = tabOf(info.sessionId);
+    if (tab) {
+      tab.peerName = info.peerName || tab.peerName;
+      syncTabs();
+    }
   }
 
   function releaseObjectUrl() {
@@ -171,27 +409,31 @@
   /**
    * 自行读取 MJPEG 流，只保留最新一帧；用 createImageBitmap 在后台线程解码，
    * 再画到 canvas，避免 <img> 每帧重建对象 URL、在主线程解码造成输入/画面抖动。
+   *
+   * st 是这一帧所属标签的状态：切走后（st !== state）迟到的帧直接丢掉，
+   * 不能画到当前标签的画布上。
    */
-  function paintFrame(bytes, token, meta) {
-    if (state.ended || token !== state.streamToken) return;
-    if (state.painting) {
-      state.pendingFrame = { bytes: bytes, meta: meta }; // 覆盖旧帧，只保留最新
+  function paintFrame(bytes, token, meta, st) {
+    st = st || state;
+    if (st !== state || st.ended || token !== st.streamToken) return;
+    if (st.painting) {
+      st.pendingFrame = { bytes: bytes, meta: meta, token: token }; // 覆盖旧帧，只保留最新
       return;
     }
-    state.painting = true;
+    st.painting = true;
     var blob;
     try {
       blob = new Blob([bytes], { type: "image/jpeg" });
     } catch (e) {
-      state.painting = false;
-      onStreamError();
+      st.painting = false;
+      onStreamError(st);
       return;
     }
     createImageBitmap(blob)
       .then(function (bitmap) {
-        if (state.ended || token !== state.streamToken) {
+        if (st !== state || st.ended || token !== st.streamToken) {
           bitmap.close();
-          state.painting = false;
+          st.painting = false;
           return;
         }
         var canvas = $("s-stream");
@@ -200,44 +442,44 @@
         if (canvas.width !== sw || canvas.height !== sh) {
           canvas.width = sw;
           canvas.height = sh;
-          state.ctx = null;
-          state.hasFullFrame = false;
+          st.ctx = null;
+          st.hasFullFrame = false;
         }
         var frameX = (meta && meta.x) || 0;
         var frameY = (meta && meta.y) || 0;
         var isFull = frameX === 0 && frameY === 0 && bitmap.width === sw && bitmap.height === sh;
         // 中途接入的查看器可能先收到一张局部补丁；没有整帧底图时先等 keyframe，
         // 避免把一小块画面画在黑底上。
-        if (!state.hasFullFrame && !isFull) {
+        if (!st.hasFullFrame && !isFull) {
           bitmap.close();
-          state.painting = false;
-          if (state.pendingFrame) {
-            var skipped = state.pendingFrame;
-            state.pendingFrame = null;
-            paintFrame(skipped.bytes, token, skipped.meta);
+          st.painting = false;
+          if (st.pendingFrame) {
+            var skipped = st.pendingFrame;
+            st.pendingFrame = null;
+            paintFrame(skipped.bytes, skipped.token, skipped.meta, st);
           }
           return;
         }
-        if (isFull) state.hasFullFrame = true;
-        if (!state.ctx) {
-          state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+        if (isFull) st.hasFullFrame = true;
+        if (!st.ctx) {
+          st.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
         }
-        if (state.ctx) state.ctx.drawImage(bitmap, frameX, frameY);
-        state.frameWidth = sw;
-        state.frameHeight = sh;
+        if (st.ctx) st.ctx.drawImage(bitmap, frameX, frameY);
+        st.frameWidth = sw;
+        st.frameHeight = sh;
         bitmap.close();
-        state.painting = false;
-        onFramePainted();
-        if (state.pendingFrame) {
-          var next = state.pendingFrame;
-          state.pendingFrame = null;
-          paintFrame(next.bytes, token, next.meta);
+        st.painting = false;
+        onFramePainted(st);
+        if (st.pendingFrame) {
+          var next = st.pendingFrame;
+          st.pendingFrame = null;
+          paintFrame(next.bytes, next.token, next.meta, st);
         }
       })
       .catch(function () {
-        state.painting = false;
-        state.pendingFrame = null;
-        if (token === state.streamToken) onStreamError();
+        st.painting = false;
+        st.pendingFrame = null;
+        if (st === state && token === st.streamToken) onStreamError(st);
       });
   }
 
@@ -250,7 +492,7 @@
     return -1;
   }
 
-  async function readMultipart(resp, token) {
+  async function readMultipart(resp, token, st) {
     var reader = resp.body.getReader();
     var decoder = new TextDecoder("utf-8");
     var buf = new Uint8Array(0);
@@ -291,107 +533,114 @@
           y: ym ? Number(ym[1]) : 0,
           screenW: wm ? Number(wm[1]) : 0,
           screenH: hm ? Number(hm[1]) : 0,
-        });
+        }, st);
       }
       if (buf.length > 4 * 1024 * 1024) buf = new Uint8Array(0); // 防御畸形流
     }
   }
 
-  function abortStream() {
-    state.streamToken += 1;
-    state.painting = false;
-    state.pendingFrame = null;
-    state.hasFullFrame = false;
-    if (state.streamAbort) {
-      try { state.streamAbort.abort(); } catch (e) { /* ignore */ }
-      state.streamAbort = null;
+  function abortStream(st) {
+    st = st || state;
+    st.streamToken += 1;
+    st.painting = false;
+    st.pendingFrame = null;
+    st.hasFullFrame = false;
+    if (st.streamAbort) {
+      try { st.streamAbort.abort(); } catch (e) { /* ignore */ }
+      st.streamAbort = null;
     }
   }
 
-  function stopStream() {
-    abortStream();
-    state.streamStarted = false;
+  function stopStream(st) {
+    st = st || state;
+    abortStream(st);
+    st.streamStarted = false;
   }
 
   function loadStream(resetErrors) {
-    if (!state.streamUrl) return;
-    stopFallback();
-    stopStream();
-    state.streamStarted = true;
-    state.loading = true;
-    if (resetErrors !== false) state.errorCount = 0;
+    var s = state;
+    if (!s.streamUrl) return;
+    stopFallback(s);
+    stopStream(s);
+    s.streamStarted = true;
+    s.loading = true;
+    if (resetErrors !== false) s.errorCount = 0;
     setOverlay("正在接收远程画面", "加密通道已建立，正在等待对方发送第一帧…", false, true);
-    var token = state.streamToken;
+    var token = s.streamToken;
     var controller = new AbortController();
-    state.streamAbort = controller;
-    var url = state.streamUrl + (state.streamUrl.includes("?") ? "&" : "?") + "_=" + Date.now();
+    s.streamAbort = controller;
+    var url = s.streamUrl + (s.streamUrl.includes("?") ? "&" : "?") + "_=" + Date.now();
     fetch(url, { cache: "no-store", signal: controller.signal })
       .then(function (resp) {
         if (!resp.ok || !resp.body) throw new Error("画面流 HTTP " + resp.status);
-        return readMultipart(resp, token);
+        return readMultipart(resp, token, s);
       })
       .catch(function (e) {
-        if (state.ended || token !== state.streamToken || (e && e.name === "AbortError")) return;
-        onStreamError();
+        if (s !== state || s.ended || token !== s.streamToken || (e && e.name === "AbortError")) return;
+        onStreamError(s);
       });
-    clearTimeout(state.loadTimer);
-    state.loadTimer = setTimeout(function () {
-      if (!state.loading || state.ended) return;
+    clearTimeout(s.loadTimer);
+    s.loadTimer = setTimeout(function () {
+      if (s !== state || !s.loading || s.ended) return;
       // 首选 MJPEG 失败时，改走宿主 JSON-RPC 取帧；不把画面通道绑死在 WebView 的 HTTP 策略上。
-      startFallback("画面加载超时，正在切换兼容画面通道…");
+      startFallback("画面加载超时，正在切换兼容画面通道…", s);
     }, 7000);
   }
 
-  function stopFallback() {
-    state.fallback = false;
-    state.fallbackSeq = -1;
-    clearTimeout(state.fallbackTimer);
-    state.fallbackTimer = null;
+  function stopFallback(st) {
+    st = st || state;
+    st.fallback = false;
+    st.fallbackSeq = -1;
+    clearTimeout(st.fallbackTimer);
+    st.fallbackTimer = null;
   }
 
-  function startFallback(reason) {
-    if (state.fallback || state.ended) return;
-    abortStream();
-    state.fallback = true;
-    state.fallbackStartedAt = Date.now();
-    state.fallbackSeq = -1;
-    state.loading = true;
-    clearTimeout(state.loadTimer);
+  function startFallback(reason, st) {
+    st = st || state;
+    if (st !== state || st.fallback || st.ended) return;
+    abortStream(st);
+    st.fallback = true;
+    st.fallbackStartedAt = Date.now();
+    st.fallbackSeq = -1;
+    st.loading = true;
+    clearTimeout(st.loadTimer);
     setState("兼容画面通道", true);
     setOverlay("正在切换兼容画面通道", reason || "本机回环 HTTP 可能被安全策略拦截，正在通过插件后台取帧…", false, true);
-    void pollFallback();
+    void pollFallback(st);
   }
 
-  async function pollFallback() {
-    if (!state.fallback || state.ended) return;
+  async function pollFallback(st) {
+    st = st || state;
+    if (st !== state || !st.fallback || st.ended) return;
     try {
-      var frame = await call("remote.frame", { seq: state.fallbackSeq });
+      var frame = await call("remote.frame", { seq: st.fallbackSeq, sessionId: st.info && st.info.sessionId });
+      if (st !== state) return;
       if (!frame || !frame.ok) {
         if (frame && frame.code === "E_NO_SESSION") {
           showEnded(frame.message || "远控会话已结束。");
           return;
         }
       } else if (frame.jpeg) {
-        state.fallbackSeq = frame.seq;
+        st.fallbackSeq = frame.seq;
         var raw = atob(frame.jpeg);
         var bytes = new Uint8Array(raw.length);
         for (var i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
-        paintFrame(bytes, state.streamToken, {
+        paintFrame(bytes, st.streamToken, {
           x: frame.x || 0,
           y: frame.y || 0,
           screenW: frame.width || 0,
           screenH: frame.height || 0,
-        });
+        }, st);
       }
     } catch (e) {
       /* 继续轮询，超时后由下方统一报错 */
     }
-    if (!state.fallback || state.ended) return;
-    if (Date.now() - state.fallbackStartedAt > 8000) {
+    if (st !== state || !st.fallback || st.ended) return;
+    if (Date.now() - st.fallbackStartedAt > 8000) {
       showLoadError("画面加载失败", "MJPEG 与兼容通道都没有取到画面，请检查对方抓屏或安全策略。");
       return;
     }
-    state.fallbackTimer = setTimeout(function () { void pollFallback(); }, 180);
+    st.fallbackTimer = setTimeout(function () { void pollFallback(st); }, 180);
   }
 
   function showLoadError(title, desc) {
@@ -400,30 +649,33 @@
     setOverlay(title || "画面加载失败", desc || "请检查对方是否仍在远控、网络是否正常。", true, false);
   }
 
-  function onFramePainted() {
-    if (state.ended) return;
-    if (state.loading) {
-      state.loading = false;
-      clearTimeout(state.loadTimer);
-      setState(state.fallback ? "兼容画面 · 实时" : "端到端加密 · 实时画面", true);
+  function onFramePainted(st) {
+    st = st || state;
+    if (st !== state || st.ended) return;
+    if (st.loading) {
+      st.loading = false;
+      clearTimeout(st.loadTimer);
+      setState(st.fallback ? "兼容画面 · 实时" : "端到端加密 · 实时画面", true);
       hideOverlay();
-      state.errorCount = 0;
+      st.errorCount = 0;
+      syncTabs();
       // 首帧出现后把焦点交给画面，键盘可以直接操作对方。
       var stage = $("s-stage");
       stage.focus({ preventScroll: true });
     }
   }
 
-  function onStreamError() {
-    if (state.ended || state.loading || state.fallback) return;
-    state.errorCount += 1;
-    if (state.errorCount <= 2) {
+  function onStreamError(st) {
+    st = st || state;
+    if (st !== state || st.ended || st.loading || st.fallback) return;
+    st.errorCount += 1;
+    if (st.errorCount <= 2) {
       setTimeout(function () {
-        if (!state.ended) loadStream(false);
+        if (st === state && !st.ended) loadStream(false);
       }, 500);
       return;
     }
-    startFallback("MJPEG 连接中断，正在切换兼容画面通道…");
+    startFallback("MJPEG 连接中断，正在切换兼容画面通道…", st);
   }
 
   function contentBox() {
@@ -533,43 +785,47 @@
   async function startKeyboardCapture(force) {
     if (state.ended || state.keyboardBusy || state.keyboardNative) return;
     if (!state.focused) return;
-    if (!force && !state.keyboardWanted) return;
+    if (!force && !keyboardWanted) return;
     if (!state.info || !state.info.sessionId) return;
+    var target = state;
+    var sid = state.info.sessionId;
     state.keyboardBusy = true;
     try {
-      var r = await call("remote.keyboardCaptureStart", {});
+      var r = await call("remote.keyboardCaptureStart", { sessionId: sid });
       if (!r || !r.ok) throw new Error((r && r.message) || "后台拒绝接管键盘");
-      if (state.ended || !state.focused) {
-        // 启动过程中窗口已失焦/已断开：立刻撤销，别把本机键盘扣在后台。
-        state.keyboardNative = false;
-        await call("remote.keyboardCaptureStop", {}).catch(function () { /* ignore */ });
+      if (target !== state || target.ended || !target.focused) {
+        // 启动过程中切了标签/窗口已失焦/已断开：立刻撤销，别把本机键盘扣在后台。
+        target.keyboardNative = false;
+        await call("remote.keyboardCaptureStop", { sessionId: sid }).catch(function () { /* ignore */ });
         renderKeyboardState();
         return;
       }
-      state.keyboardNative = true;
-      state.keyboardWanted = true;
+      target.keyboardNative = true;
+      target.keyboardWanted = true;
+      keyboardWanted = true;
       renderKeyboardState();
       toast("键盘已接管：按键直达远程，不再进入本机");
     } catch (e) {
-      state.keyboardNative = false;
-      state.keyboardWanted = false;
+      target.keyboardNative = false;
+      keyboardWanted = false;
       renderKeyboardState();
       toast("键盘接管失败，已退回窗口捕获：" + (e && e.message ? e.message : e), true);
     } finally {
-      state.keyboardBusy = false;
+      target.keyboardBusy = false;
     }
   }
 
   async function stopKeyboardCapture(keepWanted) {
     if (!state.keyboardNative || state.keyboardBusy) return;
+    var sid = state.info && state.info.sessionId;
     state.keyboardBusy = true;
     try {
-      await call("remote.keyboardCaptureStop", {});
+      await call("remote.keyboardCaptureStop", { sessionId: sid });
     } catch (e) {
       /* 断开/窗口关闭时后台可能已结束，忽略 */
     } finally {
       state.keyboardNative = false;
-      if (!keepWanted) state.keyboardWanted = false;
+      if (!keepWanted) keyboardWanted = false;
       renderKeyboardState();
       state.keyboardBusy = false;
     }
@@ -578,7 +834,7 @@
   function onWindowFocus() {
     state.focused = true;
     focusStage();
-    if (state.keyboardWanted) void startKeyboardCapture(true);
+    if (keyboardWanted) void startKeyboardCapture(true);
   }
 
   function onWindowBlur() {
@@ -762,7 +1018,11 @@
     select.disabled = true;
     fpsSelect.disabled = true;
     try {
-      var r = await call("remote.setQuality", { quality: preset, fps: fps });
+      var r = await call("remote.setQuality", {
+        quality: preset,
+        fps: fps,
+        sessionId: state.info && state.info.sessionId,
+      });
       if (!r || !r.ok) throw new Error((r && r.message) || "画质切换失败");
       state.quality = (r.quality && r.quality.quality) || preset;
       state.fps = Number(r.quality && r.quality.fps) || fps;
@@ -796,7 +1056,7 @@
     state.displayBusy = true;
     select.disabled = true;
     try {
-      var r = await call("remote.setDisplay", { display: id });
+      var r = await call("remote.setDisplay", { display: id, sessionId: state.info && state.info.sessionId });
       if (!r || !r.ok) throw new Error((r && r.message) || "切换显示器失败");
       state.display = r.display || state.display;
       if (Array.isArray(r.displays) && r.displays.length) state.displays = r.displays;
@@ -817,23 +1077,38 @@
   }
 
   async function disconnect(reason) {
-    if (state.ended) {
+    if (!state.info || !state.info.sessionId) {
       closeWindow();
       return;
     }
-    state.ended = true;
-    releaseAllKeys();
-    setState("正在断开", false);
-    try { await call("remote.disconnect", { sessionId: state.info && state.info.sessionId }); } catch (e) { /* ignore */ }
-    showEnded(reason || "已主动断开远控");
+    await disconnectTab(state.info.sessionId, reason || "已主动断开远控");
   }
 
   function showEnded(reason, options) {
+    var text = reason || "会话已结束。";
+    var sid = state.info && state.info.sessionId ? String(state.info.sessionId) : "";
     state.ended = true;
+    state.endReason = text;
     releaseAllKeys();
+    stopFallback();
+    stopStream();
+    clearTimeout(state.loadTimer);
     setState("会话已结束", false);
     $("s-cursor").hidden = true;
-    var text = reason || "会话已结束。";
+    // 还有别的设备在连着：只摘掉这一条标签，窗口继续服务其它设备。
+    if (sid && tabs.has(sid) && tabs.size > 1) {
+      tabs.delete(sid);
+      activeId = "";
+      var next = [...tabs.values()][0];
+      state = freshState();
+      toast(text, true);
+      syncTabs();
+      if (next) activateTab(next.id);
+      return;
+    }
+    if (sid && tabs.size <= 1) tabs.delete(sid);
+    activeId = "";
+    syncTabs();
     setOverlay("远控已断开", text, true, false);
     $("s-retry").hidden = true;
     $("s-close").hidden = false;
@@ -849,10 +1124,12 @@
    * WebView 内容、留下一个黑色的宿主窗口。Tauri 已给 plugin-win-* 授予
    * core:window:allow-close，直接走官方 plugin:window|close 命令。 */
   function closeWindow() {
-    if (state.closeStarted) return;
-    state.closeStarted = true;
-    clearTimeout(state.closeTimer);
-    state.closeTimer = null;
+    if (view.closeStarted) return;
+    view.closeStarted = true;
+    clearTimeout(view.closeTimer);
+    view.closeTimer = null;
+    // 窗口关闭 = 所有标签一起断开，不留后台会话。
+    void call("remote.disconnectAll", {}).catch(function () { /* ignore */ });
     var internals = null;
     var label = "";
     try {
@@ -863,27 +1140,28 @@
     } catch (e) { /* ignore */ }
     if (internals && label && typeof internals.invoke === "function") {
       Promise.resolve(internals.invoke("plugin:window|close", { label: label }))
-        .catch(function () { state.closeStarted = false; toast("关闭窗口失败，请用右上角关闭按钮。", true); });
+        .catch(function () { view.closeStarted = false; toast("关闭窗口失败，请用右上角关闭按钮。", true); });
       return;
     }
     if (internals) {
       // 有 Tauri 但拿不到窗口 label 时宁可不关，也不要退回 window.close()：
       // 那会只销毁 WebView 内容，留下一个更难受的黑窗口。
-      state.closeStarted = false;
+      view.closeStarted = false;
       toast("关闭窗口失败，请用右上角关闭按钮。", true);
       return;
     }
     // 浏览器预览环境没有 Tauri 窗口 API；window.close() 只用于这里。
     try { window.close(); } catch (e) { /* ignore */ }
     setTimeout(function () {
-      if (!state.ended) showEnded("窗口已关闭，可回到主面板重新连接。");
+      if (!view.closeStarted) return;
+      state.ended = true;
     }, 400);
   }
 
   function scheduleAutoClose(delay) {
-    if (state.closeStarted || state.closeTimer) return;
-    state.closeTimer = setTimeout(function () {
-      state.closeTimer = null;
+    if (view.closeStarted || view.closeTimer) return;
+    view.closeTimer = setTimeout(function () {
+      view.closeTimer = null;
       closeWindow();
     }, Math.max(200, Number(delay) || 1200));
   }
@@ -891,20 +1169,39 @@
   /* ======================= 数据 ======================= */
 
   async function loadInfo(silent) {
-    if (state.ended) return;
+    var s = state;
+    var sid = s.info && s.info.sessionId;
     try {
-      var info = await call("remote.sessionInfo", {});
+      var info = await call("remote.sessionInfo", sid ? { sessionId: sid } : {});
+      if (s !== state) return;
       if (!info || !info.ok) {
         if (!silent) showEnded(info && info.message ? info.message : "远控会话已结束。");
         return;
       }
+      // 后台心跳回包可能带回后台新建立的会话：自动补一个标签。
       applyInfo(info);
-      // 取流只启动一次；轮询刷新状态时不要重置 img src 或加载超时计时器。
-      if (state.streamStarted) return;
+      if (s.streamStarted) return;
+      if (!info.streamUrl) return;
       loadStream();
       setState("加密通道已建立", true);
     } catch (e) {
+      if (s !== state) return;
       if (!silent) showEnded("读取会话信息失败：" + (e && e.message ? e.message : e));
+    }
+  }
+
+  /** 拉取窗口启动前已经建立的会话（主面板先连、再开窗口的情况）。 */
+  async function bootstrapSessions() {
+    try {
+      var r = await call("remote.sessions", {});
+      if (!r || !r.ok || !Array.isArray(r.sessions)) return false;
+      if (!r.sessions.length) return false;
+      for (var i = 0; i < r.sessions.length; i += 1) openTab(r.sessions[i], { activate: false });
+      var last = r.sessions[r.sessions.length - 1];
+      activateTab(String(last.sessionId));
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
@@ -912,12 +1209,28 @@
     if (!ms.backend || typeof ms.backend.onNotification !== "function") return;
     try {
       var off = ms.backend.onNotification("session-end", function (p) {
-        if (state.ended) return;
-        if (p && p.direction === "out" && (!state.info || p.sessionId === state.info.sessionId)) {
-          showEnded(p.reason || "对方或本机关闭了会话。");
-        }
+        if (!p || p.direction !== "out") return;
+        var sid = String(p.sessionId || "");
+        if (!sid) return;
+        closeTab(sid, p.reason || "对方或本机关闭了会话。");
       });
       if (typeof off === "function") state.offs.push(off);
+      var offStart = ms.backend.onNotification("session-start", function (p) {
+        if (!p || p.direction !== "out" || !p.sessionId) return;
+        var sid = String(p.sessionId);
+        if (tabs.has(sid)) {
+          activateTab(sid);
+          return;
+        }
+        // 主面板新连了一台设备：自动加标签并切过去。
+        void call("remote.sessionInfo", { sessionId: sid }).then(function (info) {
+          if (!info || !info.ok) return;
+          openTab(info);
+          activateTab(sid);
+          toast("已连接 " + (info.peerName || info.host || "新设备"));
+        }).catch(function () { /* ignore */ });
+      });
+      if (typeof offStart === "function") state.offs.push(offStart);
       var offKb = ms.backend.onNotification("keyboard-capture", function (p) {
         state.keyboardNative = Boolean(p && p.active);
         renderKeyboardState();
@@ -933,6 +1246,7 @@
     stage.tabIndex = 0;
     focusStage();
     renderKeyboardState();
+    bindTabStrip();
     window.addEventListener("focus", onWindowFocus);
     stage.addEventListener("mousemove", onMouseMove);
     stage.addEventListener("mouseenter", updateCursor);
@@ -959,7 +1273,7 @@
         state.focused = true;
         if (state.keyboardNative) void stopKeyboardCapture(false);
         else {
-          state.keyboardWanted = true;
+          keyboardWanted = true;
           void startKeyboardCapture(true);
         }
       });
@@ -979,7 +1293,9 @@
         void changeFps(Number(this.value));
       });
     }
-    $("s-disconnect").addEventListener("click", function () { void disconnect("你已断开远控"); });
+    $("s-disconnect").addEventListener("click", function () {
+      void disconnect(tabs.size > 1 ? "已断开当前标签" : "你已断开远控");
+    });
     $("s-retry").addEventListener("click", function () {
       state.ended = false;
       state.errorCount = 0;
@@ -988,45 +1304,70 @@
       void loadInfo(false);
     });
     $("s-close").addEventListener("click", closeWindow);
+    // 标签快捷键：Ctrl+Tab 循环，Ctrl+1..8 直达第 N 台。
+    document.addEventListener("keydown", function (e) {
+      if (!e.ctrlKey || e.altKey) return;
+      var list = [...tabs.values()];
+      if (list.length < 2) return;
+      if (e.key === "Tab") {
+        e.preventDefault();
+        var idx = list.findIndex(function (t) { return t.id === activeId; });
+        var next = list[(idx + (e.shiftKey ? list.length - 1 : 1)) % list.length];
+        if (next) activateTab(next.id);
+        return;
+      }
+      if (/^[1-8]$/.test(e.key || "")) {
+        var want = list[Number(e.key) - 1];
+        if (want) {
+          e.preventDefault();
+          activateTab(want.id);
+        }
+      }
+    }, true);
 
     window.addEventListener("pagehide", function () {
-      clearTimeout(state.pollTimer);
+      clearInterval(view.aliveTimer);
+      clearInterval(view.pollTimer);
       clearTimeout(state.loadTimer);
       clearTimeout(state.moveTimer);
-      clearTimeout(state.closeTimer);
+      clearTimeout(view.closeTimer);
       state.moveTimer = null;
       state.pendingMove = null;
-      abortStream();
+      abortStream(state);
       releaseObjectUrl();
-      stopFallback();
+      stopFallback(state);
       releaseAllKeys();
       state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
-      if (state.keyboardNative) {
-        void call("remote.keyboardCaptureStop", {}).catch(function () { /* ignore */ });
-      }
-      // 关闭会话窗口等同于断开远控；RPC 与 keepalive 各发一次，任一通道可用即可。
-      if (!state.ended && state.info && state.info.sessionId) {
-        void call("remote.disconnect", { sessionId: state.info.sessionId }).catch(function () { /* ignore */ });
-      }
-      if (!state.ended && state.inputUrl) {
-        try {
-          var url = state.inputUrl.replace("/input", "/disconnect");
-          // keepalive fetch 在窗口销毁瞬间可能被丢弃；sendBeacon 是页面卸载场景的兜底。
-          if (navigator.sendBeacon) {
-            try { navigator.sendBeacon(url, new Blob([], { type: "text/plain" })); } catch (e) { /* ignore */ }
-          }
-          fetch(url, { method: "POST", keepalive: true }).catch(function () { /* ignore */ });
-        } catch (e) { /* ignore */ }
-      }
+      // 关闭会话窗口等同于断开全部远控；一次 RPC 收掉所有标签。
+      void call("remote.disconnectAll", {}).catch(function () { /* ignore */ });
     }, { once: true });
   }
 
   async function boot() {
     bind();
     setOverlay("正在建立远控会话", "正在与对方协商加密密钥并请求画面…", false, true);
-    await loadInfo(false);
     subscribe();
-    state.pollTimer = setInterval(function () { void loadInfo(true); }, 4000);
+    var ok = await bootstrapSessions();
+    if (!ok) {
+      // 兼容直接打开窗口/旧调用：退回“最近建立的一路”。
+      try {
+        var info = await call("remote.sessionInfo", {});
+        if (info && info.ok) openTab(info);
+      } catch (e) { /* ignore */ }
+    }
+    if (!tabs.size) {
+      setOverlay("没有可用的远控会话", "请在主面板选择一台设备连接。", true, false);
+      $("s-retry").hidden = true;
+      $("s-close").hidden = false;
+      scheduleAutoClose(3000);
+      return;
+    }
+    startAlive();
+    clearInterval(view.pollTimer);
+    view.pollTimer = setInterval(function () {
+      if (!state.ended) void loadInfo(true);
+    }, 4000);
+    state.focused = document.hasFocus();
     if (state.focused) void startKeyboardCapture(true);
     setTimeout(function () {
       state.focused = document.hasFocus();
