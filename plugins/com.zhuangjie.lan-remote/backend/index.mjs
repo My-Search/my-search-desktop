@@ -37,7 +37,7 @@ import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS, CAPTURE_FPS_OPTIONS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
 
-const PLUGIN_VERSION = "1.0.18";
+const PLUGIN_VERSION = "1.0.19";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -90,11 +90,15 @@ const outs = new Map();
 /** 会话窗口最近一次心跳上报的 sessionId -> 时间（窗口崩溃时用来收尸）。 */
 let viewerAlive = { seen: false, at: 0, last: new Map() };
 let reapTimer = null;
+let leaseTimer = null;
 
 /** 同时在线的主动会话上限：每个会话约 2 个 loopback 端口 + 一条 TCP 连接。 */
 const MAX_OUT_SESSIONS = 8;
 /** 会话窗口多久没上报心跳就把没被上报的会话视为孤儿。 */
 const VIEWER_ALIVE_GRACE_MS = 12000;
+
+/** 键盘钩子续租宽限：窗口在后台被节流/崩溃后，最多这么久就自动把键盘还给本机。 */
+const KEYBOARD_RENEW_GRACE_MS = 6000;
 
 const helperLog = (level, message) => log(level, `helper: ${message}`);
 const keyboardHook = new KeyboardHook((level, message) => log(level, `keyboard: ${message}`));
@@ -222,6 +226,28 @@ function closeOut(out, reason) {
 function reapStaleOuts() {
   for (const out of [...outs.values()]) {
     if (!sessionLive(out.session)) closeOut(out, "远控会话已结束");
+  }
+}
+
+/**
+ * 键盘钩子租约：会话窗口接管键盘期间必须每 2s 续租。
+ * 窗口切到后台（定时器被节流）、崩溃、被强杀时续租会停，超过宽限就主动释放，
+ * 避免钩子留在后台把整台机器的按键都吞到远控会话里。
+ */
+function reapKeyboardLease() {
+  const now = Date.now();
+  for (const out of outs.values()) {
+    if (!out.keyboardNative) continue;
+    if (now - (out.keyboardRenewAt || 0) <= KEYBOARD_RENEW_GRACE_MS) continue;
+    keyboardHook.stop();
+    for (const other of outs.values()) {
+      other.keyboardNative = false;
+      other.keyboardRenewAt = 0;
+    }
+    notify("keyboard-capture", { active: false });
+    notifyStatus();
+    log("warn", "键盘接管超时未续租，已自动释放");
+    break;
   }
 }
 
@@ -612,6 +638,9 @@ async function doConnect(params) {
     port: target.port,
     startedAt: Date.now(),
     authKey,
+    // 这一路是否持有本机的全局键盘钩子；续租时间用于识别“窗口已失焦/崩溃”。
+    keyboardNative: false,
+    keyboardRenewAt: 0,
   };
 
   const hub = new SessionHub({
@@ -729,6 +758,8 @@ function applySettings(params) {
     const q = normalizeCaptureQuality(p.captureQuality);
     if (!publicQuality(q)) throw new Error("画质档位不合法");
     next.captureQuality = q;
+    // 用户显式选过画质后，默认值迁移不再覆盖。
+    next.qualityDefaultVersion = 2;
   }
   if ("captureFps" in p) {
     const fps = Number(p.captureFps);
@@ -778,6 +809,11 @@ async function handle(id, method, params) {
             reapOrphans();
           }, 4000);
           reapTimer.unref?.();
+        }
+        // 键盘钩子租约检查：窗口失焦/崩溃后必须尽快把键盘还给本机。
+        if (!leaseTimer) {
+          leaseTimer = setInterval(reapKeyboardLease, 2000);
+          leaseTimer.unref?.();
         }
         helper = new Helper(helperLog);
         helper.on("event", (msg) => {
@@ -1018,17 +1054,38 @@ async function handle(id, method, params) {
         for (const other of outs.values()) other.keyboardNative = false;
         out.keyboardNative = true;
       }
+      // 续租时间：窗口每 2s 续一次；超过宽限没续就自动释放，避免钩子留在后台吞键。
+      out.keyboardRenewAt = Date.now();
       notify("keyboard-capture", { active: true });
       notifyStatus();
       result(id, { ok: true, active: true });
       return;
     }
 
-    case "remote.keyboardCaptureStop": {
+    case "remote.keyboardKeepalive": {
       const out = resolveOut(params?.sessionId);
+      if (out && out.keyboardNative) {
+        out.keyboardRenewAt = Date.now();
+        result(id, { ok: true, active: true });
+        return;
+      }
+      result(id, { ok: true, active: false });
+      return;
+    }
+
+    case "remote.keyboardCaptureStop": {
+      const idParam = String(params?.sessionId ?? "");
+      // 已经切到别的标签时，旧标签迟到的 stop 不能把新标签刚接管的钩子误杀。
+      const holder = [...outs.values()].find((o) => o.keyboardNative);
+      if (idParam && holder && holder.session.sessionId !== idParam) {
+        result(id, { ok: true, active: true });
+        return;
+      }
       keyboardHook.stop();
-      for (const other of outs.values()) other.keyboardNative = false;
-      if (out) out.keyboardNative = false;
+      for (const other of outs.values()) {
+        other.keyboardNative = false;
+        other.keyboardRenewAt = 0;
+      }
       notify("keyboard-capture", { active: false });
       notifyStatus();
       result(id, { ok: true, active: false });
@@ -1176,7 +1233,9 @@ async function shutdown(reason) {
   shuttingDown = true;
   clearInterval(rotateTimer);
   clearInterval(reapTimer);
+  clearInterval(leaseTimer);
   reapTimer = null;
+  leaseTimer = null;
   try {
     for (const out of [...outs.values()]) {
       try {

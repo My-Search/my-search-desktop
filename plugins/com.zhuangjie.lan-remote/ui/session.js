@@ -20,7 +20,7 @@
       screen: { width: 0, height: 0 },
       display: null,
       displays: [],
-      quality: "hd",
+      quality: "original",
       fps: 60,
       cursorOverlay: false,
       qualityBusy: false,
@@ -72,7 +72,41 @@
     pollTimer: null,
     bootInfo: null,
     switching: false,
+    /** 后台键盘钩子是否可能还开着（用于失焦时强制释放，不信 UI 的本地标志）。 */
+    hookActive: false,
+    focusTimer: null,
+    keepTimer: null,
+    tauriLabel: "",
   };
+
+  try {
+    var tauriInternals = window.__TAURI_INTERNALS__ || null;
+    view.tauriLabel = tauriInternals && tauriInternals.metadata && tauriInternals.metadata.currentWindow
+      ? String(tauriInternals.metadata.currentWindow.label || "")
+      : "";
+  } catch (e) {
+    view.tauriLabel = "";
+  }
+
+  /**
+   * 原生窗口焦点。DOM 的 blur 在 WebView2 + sandbox iframe 里并不总是触发，
+   * 键盘钩子一旦残留就会把整台机器的按键吞到后台会话里；所以直接问 Tauri。
+   * 拿不到原生结果时退回 document.hasFocus()。
+   */
+  function nativeFocused() {
+    return new Promise(function (resolve) {
+      var internals = null;
+      try { internals = window.__TAURI_INTERNALS__ || null; } catch (e) { internals = null; }
+      if (!internals || !view.tauriLabel || typeof internals.invoke !== "function") {
+        resolve(null);
+        return;
+      }
+      Promise.resolve(internals.invoke("plugin:window|is_focused", { label: view.tauriLabel }))
+        // 只认真正的布尔值；返回结构异常时退回 document.hasFocus()，别误判成“已失焦”。
+        .then(function (v) { resolve(v === true ? true : v === false ? false : null); })
+        .catch(function () { resolve(null); });
+    });
+  }
 
   function call(method, params) {
     if (!ms.backend || typeof ms.backend.call !== "function") {
@@ -386,7 +420,7 @@
     $("s-resolution").textContent = (state.screen.width || "—") + " × " + (state.screen.height || "—");
     $("s-session-id").textContent = "SESSION " + (info.sessionId || "");
     var q = info.quality || {};
-    state.quality = q.quality || "hd";
+    state.quality = q.quality || "original";
     state.fps = Number(q.fps) || 60;
     state.cursorOverlay = info.cursorOverlay === true;
     if (!state.cursorOverlay) $("s-cursor").hidden = true;
@@ -782,6 +816,36 @@
     if (text) text.textContent = state.keyboardNative ? "键盘接管中" : "键盘本地";
   }
 
+  /* ---------- 键盘钩子存活保障 ----------
+   * 钩子是全局的：只要后台还开着，它就会在整台机器上吞键。
+   * 因此这里做三层保护：
+   *   1. 窗口失焦立即停（DOM blur + 原生焦点轮询兜底）；
+   *   2. 接管期间每 2s 给后台续租，窗口崩溃/被冻结时后台 6s 后自动释放；
+   *   3. 关标签/关窗口/退出时显式停止。
+   */
+  function syncHookActive(active) {
+    view.hookActive = Boolean(active);
+    if (active) startKeepalive();
+    else stopKeepalive();
+  }
+
+  function startKeepalive() {
+    if (view.keepTimer) return;
+    var beat = function () {
+      if (!view.hookActive) return;
+      var sid = state.info && state.info.sessionId;
+      if (!sid) return;
+      void call("remote.keyboardKeepalive", { sessionId: sid }).catch(function () { /* 下一拍重试 */ });
+    };
+    beat();
+    view.keepTimer = setInterval(beat, 2000);
+  }
+
+  function stopKeepalive() {
+    clearInterval(view.keepTimer);
+    view.keepTimer = null;
+  }
+
   async function startKeyboardCapture(force) {
     if (state.ended || state.keyboardBusy || state.keyboardNative) return;
     if (!state.focused) return;
@@ -797,17 +861,20 @@
         // 启动过程中切了标签/窗口已失焦/已断开：立刻撤销，别把本机键盘扣在后台。
         target.keyboardNative = false;
         await call("remote.keyboardCaptureStop", { sessionId: sid }).catch(function () { /* ignore */ });
+        syncHookActive(false);
         renderKeyboardState();
         return;
       }
       target.keyboardNative = true;
       target.keyboardWanted = true;
       keyboardWanted = true;
+      syncHookActive(true);
       renderKeyboardState();
       toast("键盘已接管：按键直达远程，不再进入本机");
     } catch (e) {
       target.keyboardNative = false;
       keyboardWanted = false;
+      syncHookActive(false);
       renderKeyboardState();
       toast("键盘接管失败，已退回窗口捕获：" + (e && e.message ? e.message : e), true);
     } finally {
@@ -816,7 +883,10 @@
   }
 
   async function stopKeyboardCapture(keepWanted) {
-    if (!state.keyboardNative || state.keyboardBusy) return;
+    // 不能只看 keyboardNative：UI 标志可能和后台真实钩子状态不同步
+    // （比如启动/停止竞态、通知丢失），hookActive 是更保守的判断。
+    if (state.keyboardBusy) return;
+    if (!state.keyboardNative && !view.hookActive) return;
     var sid = state.info && state.info.sessionId;
     state.keyboardBusy = true;
     try {
@@ -826,9 +896,37 @@
     } finally {
       state.keyboardNative = false;
       if (!keepWanted) keyboardWanted = false;
+      syncHookActive(false);
       renderKeyboardState();
       state.keyboardBusy = false;
     }
+  }
+
+  /** 每 500ms 校正一次焦点：DOM blur 不触发时也能把键盘还给本机。 */
+  async function checkFocus() {
+    if (!tabs.size) return;
+    var focused = await nativeFocused();
+    if (focused === null) focused = document.hasFocus();
+    if (document.hidden) focused = false;
+    if (!focused) {
+      state.focused = false;
+      if (state.keyboardBusy) return; // 启动流程自己会在 finally 前发现失焦
+      if (state.keyboardNative || view.hookActive) {
+        await stopKeyboardCapture(true);
+        releaseAllKeys();
+        hideCursor();
+      }
+      return;
+    }
+    if (!state.ended && !state.keyboardBusy && !state.keyboardNative && !view.hookActive && keyboardWanted) {
+      state.focused = true;
+      void startKeyboardCapture(true);
+    }
+  }
+
+  function startFocusWatch() {
+    if (view.focusTimer) return;
+    view.focusTimer = setInterval(function () { void checkFocus(); }, 500);
   }
 
   function onWindowFocus() {
@@ -1090,6 +1188,7 @@
     state.ended = true;
     state.endReason = text;
     releaseAllKeys();
+    if (view.hookActive) void stopKeyboardCapture(true);
     stopFallback();
     stopStream();
     clearTimeout(state.loadTimer);
@@ -1232,7 +1331,11 @@
       });
       if (typeof offStart === "function") state.offs.push(offStart);
       var offKb = ms.backend.onNotification("keyboard-capture", function (p) {
-        state.keyboardNative = Boolean(p && p.active);
+        var active = Boolean(p && p.active);
+        state.keyboardNative = active;
+        view.hookActive = active;
+        if (active) startKeepalive();
+        else stopKeepalive();
         renderKeyboardState();
       });
       if (typeof offKb === "function") state.offs.push(offKb);
@@ -1328,6 +1431,10 @@
     window.addEventListener("pagehide", function () {
       clearInterval(view.aliveTimer);
       clearInterval(view.pollTimer);
+      clearInterval(view.focusTimer);
+      clearInterval(view.keepTimer);
+      view.focusTimer = null;
+      view.keepTimer = null;
       clearTimeout(state.loadTimer);
       clearTimeout(state.moveTimer);
       clearTimeout(view.closeTimer);
@@ -1338,7 +1445,8 @@
       stopFallback(state);
       releaseAllKeys();
       state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
-      // 关闭会话窗口等同于断开全部远控；一次 RPC 收掉所有标签。
+      // 关闭会话窗口等同于断开全部远控；一次 RPC 收掉所有标签（含键盘钩子）。
+      void call("remote.keyboardCaptureStop", { sessionId: state.info && state.info.sessionId }).catch(function () { /* ignore */ });
       void call("remote.disconnectAll", {}).catch(function () { /* ignore */ });
     }, { once: true });
   }
@@ -1369,6 +1477,8 @@
     }, 4000);
     state.focused = document.hasFocus();
     if (state.focused) void startKeyboardCapture(true);
+    // 原生焦点轮询：DOM blur 在 WebView2/iframe 里可能不触发，不能让键盘钩子留在后台。
+    startFocusWatch();
     setTimeout(function () {
       state.focused = document.hasFocus();
       if (!state.ended && state.focused) void startKeyboardCapture(true);

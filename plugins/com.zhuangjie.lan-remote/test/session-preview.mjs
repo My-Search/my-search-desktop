@@ -19,6 +19,8 @@ window.__TAURI_INTERNALS__ = {
 name: "tauri",
 metadata: { currentWindow: { label: "plugin-win-test" } },
 invoke: function (cmd, args) {
+    // 焦点轮询：窗口在前台，不走“失焦释放键盘”分支。
+    if (cmd === "plugin:window|is_focused") return Promise.resolve(true);
     window.__closeCalls.push({ cmd: cmd, args: args });
     return Promise.resolve();
   }

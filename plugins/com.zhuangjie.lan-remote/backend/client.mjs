@@ -84,7 +84,7 @@ export async function connectRemote({
   password = "",
   authKey = null,
   passwordEpoch = 0,
-  quality = "hd",
+  quality = "original",
   fps = 60,
   cursorOverlay = true,
   display = "primary",
@@ -257,7 +257,7 @@ export class RemoteSession extends EventEmitter {
       scale: 1,
     };
     if (!this.displays.length) this.displays = [this.display];
-    this.quality = ready.quality || { quality: "hd", label: "高清", maxW: 1600, jpegQuality: 85, fps: 60 };
+    this.quality = ready.quality || { quality: "original", label: "原画", maxW: 0, jpegQuality: 92, fps: 60 };
     this.cursorOverlay = ready.cursorOverlay === true;
     this.frameHandler = null;
     this.closeHandler = null;

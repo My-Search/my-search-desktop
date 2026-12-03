@@ -12,7 +12,13 @@ import {
   verifyProof,
 } from "./auth.mjs";
 import { isValidControlCode, normalizeControlCode } from "./codes.mjs";
-import { captureParams, normalizeCaptureFps, normalizeCaptureQuality, publicQuality } from "./quality.mjs";
+import {
+  captureParams,
+  DEFAULT_CAPTURE_QUALITY,
+  normalizeCaptureFps,
+  normalizeCaptureQuality,
+  publicQuality,
+} from "./quality.mjs";
 import {
   MessageReader,
   TYPE_FRAME,
@@ -270,7 +276,7 @@ export class ControlServer {
       const sendState = createSendState(sessionKeys.send);
       const sessionId = makeNonce(12).replace(/[^a-zA-Z0-9]/g, "").slice(0, 20);
       const screen = this.getScreen();
-      const requestedQuality = normalizeCaptureQuality(hello.quality || cfg.captureQuality || "hd");
+      const requestedQuality = normalizeCaptureQuality(hello.quality || cfg.captureQuality);
       const requestedFps = normalizeCaptureFps(hello.fps, cfg.captureFps);
       // 新版查看器会自己画独立光标层；被控端就不再把系统光标烤进视频帧，
       // 避免双光标，也让指针反馈不再受 JPEG 帧率限制。老查看器保持原行为。
@@ -402,7 +408,7 @@ class IncomingSession {
     this.recvKey = recvKey;
     this.peer = peer;
     this.sessionId = sessionId;
-    this.quality = quality || "hd";
+    this.quality = quality || DEFAULT_CAPTURE_QUALITY;
     this.fps = normalizeCaptureFps(fps);
     this.cursorOverlay = cursorOverlay === true;
     this.display = display || { id: "primary" };

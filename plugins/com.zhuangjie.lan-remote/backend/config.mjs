@@ -27,7 +27,12 @@ import {
   isValidControlCode,
   normalizeControlCode,
 } from "./codes.mjs";
-import { DEFAULT_CAPTURE_FPS, normalizeCaptureFps, normalizeCaptureQuality } from "./quality.mjs";
+import {
+  DEFAULT_CAPTURE_FPS,
+  DEFAULT_CAPTURE_QUALITY,
+  normalizeCaptureFps,
+  normalizeCaptureQuality,
+} from "./quality.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.MS_PLUGIN_DATA_DIR || join(HERE, "..", ".data");
@@ -79,8 +84,10 @@ export function defaultConfig() {
     rotateMinutes: DEFAULT_ROTATE_MINUTES,
     serviceEnabled: true,
     allowControl: true,
-    captureQuality: "hd",
+    captureQuality: DEFAULT_CAPTURE_QUALITY,
     captureFps: DEFAULT_CAPTURE_FPS,
+    // 画质默认值打过补丁的版本：2 = 默认“原画”。用于把老配置里遗留的旧默认“高清”迁过来。
+    qualityDefaultVersion: 2,
     listenPort: DEFAULT_LISTEN_PORT,
     udpPort: DEFAULT_UDP_PORT,
   };
@@ -93,6 +100,19 @@ export function sanitizeDeviceName(value) {
     .trim()
     .slice(0, 32);
   return s || defaultDeviceName();
+}
+
+/**
+ * 画质默认值迁移。
+ *
+ * 1.0.19 起默认画质从“高清”改为“原画”。老配置里没有 qualityDefaultVersion 时，
+ * 只有明确选过“流畅”的保留，其余（旧默认“高清”/空值/非法值）统一迁到“原画”；
+ * 迁完写入版本号，之后用户再选“高清”不会被反复覆盖。
+ */
+function cfgQuality(src) {
+  if (Number(src.qualityDefaultVersion) >= 2) return src.captureQuality;
+  const raw = String(src.captureQuality || "").trim().toLowerCase();
+  return raw === "fluid" ? "fluid" : DEFAULT_CAPTURE_QUALITY;
 }
 
 export function normalizeConfig(raw) {
@@ -115,7 +135,8 @@ export function normalizeConfig(raw) {
     rotateMinutes: [10, 30, 60].includes(Number(src.rotateMinutes)) ? Number(src.rotateMinutes) : DEFAULT_ROTATE_MINUTES,
     serviceEnabled: src.serviceEnabled !== false,
     allowControl: src.allowControl !== false,
-    captureQuality: normalizeCaptureQuality(src.captureQuality),
+    captureQuality: normalizeCaptureQuality(cfgQuality(src)),
+    qualityDefaultVersion: 2,
     captureFps: normalizeCaptureFps(src.captureFps),
     listenPort: normalizePort(src.listenPort, DEFAULT_LISTEN_PORT),
     udpPort: normalizePort(src.udpPort, DEFAULT_UDP_PORT),

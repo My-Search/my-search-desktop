@@ -16,7 +16,7 @@
     settings: null,
     page: "home",
     mode: "temp",
-    quality: "hd",
+    quality: "original",
     fps: 60,
     busy: false,
     modal: null,
@@ -418,7 +418,7 @@
       $("set-listen-port").value = String(svc.listenPortConfigured || svc.listenPort || "");
       $("set-udp-port").value = String(svc.udpPort || "");
       $("set-rotate").value = String(ctl.rotateMinutes || 30);
-      if ($("set-quality") && st.captureQuality) $("set-quality").value = st.captureQuality.quality || "hd";
+      if ($("set-quality") && st.captureQuality) $("set-quality").value = st.captureQuality.quality || "original";
       if ($("set-fps") && st.captureQuality) $("set-fps").value = String(st.captureQuality.fps || 60);
     }
   }
@@ -431,7 +431,7 @@
     $("set-listen-port").value = String(settings.listenPort || "");
     $("set-udp-port").value = String(settings.udpPort || "");
     $("set-rotate").value = String(settings.rotateMinutes || 30);
-    if ($("set-quality")) $("set-quality").value = settings.captureQuality || "hd";
+    if ($("set-quality")) $("set-quality").value = settings.captureQuality || "original";
     if ($("set-fps")) $("set-fps").value = String(settings.captureFps || 60);
     state.settingsDirty = false;
   }
@@ -830,7 +830,7 @@
       listenPort: Number($("set-listen-port").value),
       udpPort: Number($("set-udp-port").value),
       rotateMinutes: Number($("set-rotate").value),
-      captureQuality: $("set-quality") ? $("set-quality").value : "hd",
+      captureQuality: $("set-quality") ? $("set-quality").value : "original",
       captureFps: Number($("set-fps") ? $("set-fps").value : 60),
     };
     if (!body.deviceName) { toast("设备名称不能为空", true); return; }
@@ -960,7 +960,7 @@
     });
     Array.prototype.forEach.call(document.querySelectorAll("#connect-quality button"), function (btn) {
       btn.addEventListener("click", function () {
-        state.quality = btn.getAttribute("data-quality") || "hd";
+        state.quality = btn.getAttribute("data-quality") || "original";
         Array.prototype.forEach.call(document.querySelectorAll("#connect-quality button"), function (b) {
           b.classList.toggle("active", b === btn);
         });

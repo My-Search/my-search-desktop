@@ -63,6 +63,8 @@ const sessionInfo = conn.result.session;
 console.log("session", sessionInfo.streamUrl, sessionInfo.inputUrl);
 console.log("default fps", sessionInfo.quality && sessionInfo.quality.fps);
 if (!sessionInfo.quality || Number(sessionInfo.quality.fps) !== 60) throw new Error("默认帧率不是 60");
+// 1.0.19 起默认画质是“原画”。
+if (sessionInfo.quality.quality !== "original") throw new Error("默认画质不是原画: " + sessionInfo.quality.quality);
 if (sessionInfo.cursorOverlay !== true) throw new Error("查看器没有启用独立光标层");
 console.log("cursor overlay", sessionInfo.cursorOverlay);
 if (!sessionInfo.display || !sessionInfo.display.id) throw new Error("会话缺少当前显示器");
@@ -113,6 +115,18 @@ const kbStop = await B.call("remote.keyboardCaptureStop", {});
 console.log("keyboardCaptureStop", kbStop.result || kbStop);
 const stKb2 = await B.call("status");
 if (!stKb2.result || stKb2.result.keyboardCapture) throw new Error("键盘接管状态未复位");
+
+/* 键盘租约：窗口不再续租时，后台必须自己释放钩子，不能一直吞本机按键 */
+const kbLease = await B.call("remote.keyboardCaptureStart", {});
+if (!kbLease.result || !kbLease.result.ok) throw new Error("键盘租约测试启动失败");
+await new Promise((r) => setTimeout(r, 4000));
+const stLeaseMid = await B.call("status");
+if (!stLeaseMid.result || !stLeaseMid.result.keyboardCapture) throw new Error("键盘接管提前失效（续租宽限内不应释放）");
+await new Promise((r) => setTimeout(r, 5000));
+const stLeaseEnd = await B.call("status");
+console.log("keyboard lease auto-release", stLeaseEnd.result && stLeaseEnd.result.keyboardCapture);
+if (!stLeaseEnd.result || stLeaseEnd.result.keyboardCapture) throw new Error("键盘接管没有按租约自动释放");
+console.log("PASS 键盘接管租约自动释放");
 
 const sessionHtml = await readFile(path.join(root, "ui/session.html"), "utf8");
 const sessionCss = await readFile(path.join(root, "ui/session.css"), "utf8");
