@@ -67,6 +67,8 @@ import { applyThemeOverride, clearThemeOverride } from "../../lib/theme-override
 import { decideViewClose, decideViewRestore } from "../../lib/plugins/dev-reload.ts";
 import { consumePluginFrontendRestart } from "../../lib/plugins/restart.ts";
 import { dispatchLifecycle, type PluginEnterAction } from "../../lib/plugins/host/event-hub.ts";
+import { auditSessionCleanup } from "../../lib/plugins/host/cleanup-audit.ts";
+import { appendPluginLog } from "../../lib/plugins/ipc.ts";
 import type { ScriptEnv } from "../../lib/script-runtime.ts";
 import { openViewChannel, type ViewChannel } from "./plugin-channels.ts";
 import { ensurePluginData } from "../../lib/sync/cloud.ts";
@@ -459,15 +461,20 @@ export function usePluginViewHost(opts: PluginViewHostOptions) {
       // 载体上（host.__msPluginCleanup）；宿主不认识插件内部有哪些定时器，必须在
       // 载体被 dispose 之前调用，否则插件的 setInterval 会继续打后端、并把整个
       // 模块状态钉在内存里（视图已销毁却仍在轮询）。
-      const cleanup = (session.channel.container as unknown as {
-        __msPluginCleanup?: () => void;
-      }).__msPluginCleanup;
-      if (typeof cleanup === "function") {
+      // 钩子是协作式的：漏注册无法强制回收，这里做审计并写进插件日志（见 cleanup-audit.ts）。
+      const audit = auditSessionCleanup(pluginId, session.channel.container);
+      if (audit.ok) {
+        const cleanup = (session.channel.container as unknown as {
+          __msPluginCleanup: () => void;
+        }).__msPluginCleanup;
         try {
           cleanup();
         } catch (e) {
           console.warn("[插件] 会话清理回调失败:", e);
         }
+      } else if (audit.message) {
+        // 日志失败不影响卸载；写日志是为了让用户在「插件 → 日志」里看得到原因
+        void appendPluginLog(pluginId, audit.message).catch(() => {});
       }
       // 统一回收该插件在宿主事件总线上注册的全部监听（backend / screenshot / clipboard / gesture / shortcuts / theme）
       disposePluginHostSession(pluginId);

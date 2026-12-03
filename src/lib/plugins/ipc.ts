@@ -937,6 +937,17 @@ export async function clearPluginLog(pluginId: string): Promise<void> {
   await invoke("plugin_clear_log", { pluginId });
 }
 
+/**
+ * 宿主侧往插件日志追加一行（诊断用）。
+ *
+ * 用于「宿主发现插件有问题、但问题不在插件进程输出里」的场景，例如插件没实现
+ * 会话清理钩子（见 host/cleanup-audit.ts）。写失败不影响调用方。
+ */
+export async function appendPluginLog(pluginId: string, line: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("plugin_log_note", { pluginId, line: String(line ?? "") });
+}
+
 /* ============================================================
  * 搜索框附件（粘贴 / 拖入的文件与文件夹）
  *

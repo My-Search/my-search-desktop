@@ -4427,6 +4427,7 @@ pub fn run() {
             plugin_host::plugin_backend_call,
             plugin_host::plugin_read_log,
             plugin_host::plugin_clear_log,
+            plugin_host::plugin_log_note,
             plugin_host::plugin_read_dev_manifest,
             // 目录挂载插件（开发模式）的自动重载：登记/取消源目录监听
             plugin_host::plugin_watch_dir,

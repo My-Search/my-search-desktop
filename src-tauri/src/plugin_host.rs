@@ -3535,6 +3535,16 @@ pub fn plugin_clear_log(app: AppHandle, plugin_id: String) -> Result<(), String>
     Ok(())
 }
 
+/// 宿主侧追加一行插件日志（诊断用）。
+///
+/// 与插件进程自己的 stdout/stderr 日志共用同一个文件，便于用户在
+/// 「设置 → 插件 → 日志」里对照时间线；例如前端发现插件没实现会话清理钩子时记录一条。
+#[tauri::command]
+pub fn plugin_log_note(app: AppHandle, plugin_id: String, line: String) -> Result<(), String> {
+    append_log(&app, &plugin_id, &line);
+    Ok(())
+}
+
 // ===================== 应用生命周期 =====================
 
 /// 应用退出前停止全部插件进程（避免留下孤儿）。
