@@ -66,6 +66,8 @@
   var activeId = "";
   /** 想接管键盘的意愿是全局的：切标签后继续对新设备生效。 */
   var keyboardWanted = true;
+  /** 剪贴板同步的意愿同样是全局的：切标签后自动对新设备生效。 */
+  var clipWanted = true;
 
   var view = {
     aliveTimer: null,
@@ -77,6 +79,10 @@
     focusTimer: null,
     keepTimer: null,
     tauriLabel: "",
+    /** 文件传输进度行：key = batchId#index。 */
+    transfers: new Map(),
+    /** 已注册的 Tauri 事件监听，关窗时要 unlisten。 */
+    tauriListeners: [],
   };
 
   try {
@@ -292,6 +298,7 @@
     $("s-host").textContent = (state.info.host || "") + (state.info.port ? ":" + state.info.port : "");
     applyInfo(state.info);
     renderKeyboardState();
+    renderClipState();
     syncTabs();
     if (state.ended) {
       showEnded(state.endReason || "该设备的会话已结束。", { autoClose: false });
@@ -423,14 +430,18 @@
     state.quality = q.quality || "original";
     state.fps = Number(q.fps) || 60;
     state.cursorOverlay = info.cursorOverlay === true;
+    state.clipSync = info.clipboardSync === true;
     if (!state.cursorOverlay) $("s-cursor").hidden = true;
     if ($("s-quality")) $("s-quality").value = state.quality;
     if ($("s-fps")) $("s-fps").value = String(state.fps);
+    renderClipState();
     var tab = tabOf(info.sessionId);
     if (tab) {
       tab.peerName = info.peerName || tab.peerName;
       syncTabs();
     }
+    // 后台重启/重连后同步状态可能丢：意愿还开着就补开一次。
+    if (clipWanted && !state.clipSync && !state.ended) void syncClipboard(true, true);
   }
 
   function releaseObjectUrl() {
@@ -943,6 +954,239 @@
     releaseAllKeys();
   }
 
+  /* ---------- 剪贴板同步 ----------
+   * 文本双向同步：本机复制 → 对方剪贴板；对方复制 → 本机剪贴板。
+   * 真正的读写都在后台（原生辅助进程），页面只负责开关、状态与提示，
+   * 因此 WebView 里 sandbox iframe 拿不到 navigator.clipboard 也能用。
+   */
+  function renderClipState() {
+    var btn = $("s-clip-btn");
+    var text = $("s-clip-text");
+    var on = state.clipSync === true;
+    if (btn) {
+      btn.classList.toggle("on", on);
+      btn.title = on
+        ? "剪贴板同步中：两边复制的文本互通；点击关闭"
+        : "点击开启剪贴板同步：复制的文本会送去对方";
+    }
+    if (text) text.textContent = on ? "剪贴板同步中" : "剪贴板";
+  }
+
+  function syncClipboard(on, quiet) {
+    var sid = state.info && state.info.sessionId;
+    if (!sid || state.ended) return Promise.resolve(false);
+    clipWanted = Boolean(on);
+    return call("remote.clipboardSync", { sessionId: sid, on: Boolean(on) })
+      .then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.message) || "后台拒绝了剪贴板同步");
+        state.clipSync = Boolean(r.on);
+        renderClipState();
+        if (!quiet) toast(state.clipSync ? "剪贴板已同步：复制的内容会送到对方" : "已关闭剪贴板同步");
+        return true;
+      })
+      .catch(function (e) {
+        clipWanted = false;
+        state.clipSync = false;
+        renderClipState();
+        if (!quiet) toast("剪贴板同步失败：" + (e && e.message ? e.message : e), true);
+        return false;
+      });
+  }
+
+  /* ---------- 拖拽发送文件 ---------- */
+
+  function showDrop(show, desc) {
+    var el = $("s-drop");
+    if (!el) return;
+    el.hidden = !show;
+    if (desc && $("s-drop-desc")) $("s-drop-desc").textContent = desc;
+  }
+
+  function sendFilesToRemote(paths) {
+    var sid = activeId || (state.info && state.info.sessionId);
+    if (!sid) {
+      toast("当前没有可用的远控会话", true);
+      return;
+    }
+    var list = (Array.isArray(paths) ? paths : []).map(String).filter(Boolean);
+    if (!list.length) return;
+    call("remote.sendFiles", { sessionId: sid, paths: list })
+      .then(function (r) {
+        if (!r || !r.ok) throw new Error((r && r.message) || "发送文件失败");
+        toast("正在发送 " + r.count + " 个文件到远端…");
+      })
+      .catch(function (e) {
+        toast("发送文件失败：" + (e && e.message ? e.message : e), true);
+      });
+  }
+
+  /** 原生的文件选择框（dialog 插件），返回本机真实路径，不经过 WebView 读文件。 */
+  function pickFiles() {
+    var internals = null;
+    try { internals = window.__TAURI_INTERNALS__ || null; } catch (e) { internals = null; }
+    if (!internals || typeof internals.invoke !== "function") {
+      toast("当前环境打不开文件选择框", true);
+      return;
+    }
+    Promise.resolve(
+      internals.invoke("plugin:dialog|open", {
+        options: { multiple: true, title: "选择要发送到对方的文件" },
+      })
+    )
+      .then(function (picked) {
+        var list = Array.isArray(picked) ? picked : picked ? [picked] : [];
+        sendFilesToRemote(list);
+      })
+      .catch(function (e) {
+        toast("打开文件选择框失败：" + (e && e.message ? e.message : e), true);
+      });
+  }
+
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+    if (n >= 1024) return Math.round(n / 1024) + " KB";
+    return n + " B";
+  }
+
+  function renderTransfers() {
+    var box = $("s-transfers");
+    if (!box) return;
+    var rows = [...view.transfers.values()];
+    if (!rows.length) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = rows
+      .map(function (r) {
+        var pct = r.size > 0 ? Math.min(100, Math.round((r.sent / r.size) * 100)) : r.state === "done" ? 100 : 0;
+        var label = r.state === "done" ? "完成" : r.state === "failed" ? "失败" : pct + "%";
+        var detail = r.state === "failed" ? r.message || "发送失败" : fmtSize(r.sent) + " / " + fmtSize(r.size);
+        var cls = r.state === "done" ? "done" : r.state === "failed" ? "failed" : "";
+        return (
+          '<div class="s-xfer ' + cls + '">' +
+          '<div class="t"><span class="n" title="' + esc(r.name) + '">' + esc(r.name) + "</span>" +
+          '<span class="p">' + esc(label) + "</span></div>" +
+          '<div class="bar"><i style="width:' + pct + '%"></i></div>' +
+          '<div class="p" style="margin-top:4px">' + esc(detail) + "</div>" +
+          "</div>"
+        );
+      })
+      .join("");
+  }
+
+  function onFileProgress(p) {
+    var key = String(p.batchId || "") + "#" + String(p.index == null ? 0 : p.index);
+    var row = view.transfers.get(key) || {
+      key: key,
+      name: p.name || "文件",
+      size: Number(p.size) || 0,
+      sent: 0,
+      state: "sending",
+    };
+    if (p.name) row.name = p.name;
+    if (p.size) row.size = Number(p.size) || row.size;
+    if (typeof p.sent === "number") row.sent = p.sent;
+    if (p.state) row.state = p.state;
+    if (p.message) row.message = p.message;
+    row.at = Date.now();
+    view.transfers.set(key, row);
+    // 进度条只留最近 12 个，避免长时间会话越堆越多。
+    if (view.transfers.size > 12) {
+      var oldest = [...view.transfers.values()].sort(function (a, b) { return (a.at || 0) - (b.at || 0); })[0];
+      if (oldest) view.transfers.delete(oldest.key);
+    }
+    renderTransfers();
+    if (row.state === "done") toast("已发送到对方：" + row.name);
+    if (row.state === "failed") toast("发送失败：" + row.name + "（" + (row.message || "未知错误") + "）", true);
+  }
+
+  /**
+   * 注册 Tauri 窗口事件。插件独立窗口由宿主原生创建，拖放处理器是开着的，
+   * 所以 HTML5 dragover/drop 永远不触发，只能听 Tauri 的 tauri://drag-*。
+   * 拿不到 IPC（例如纯网页预览）时返回 false，让调用方退回 HTML5 分支。
+   */
+  function listenTauriEvent(event, handler) {
+    var internals = null;
+    try { internals = window.__TAURI_INTERNALS__ || null; } catch (e) { internals = null; }
+    if (
+      !internals ||
+      !view.tauriLabel ||
+      typeof internals.invoke !== "function" ||
+      typeof internals.transformCallback !== "function"
+    ) {
+      return false;
+    }
+    var handlerId;
+    try {
+      handlerId = internals.transformCallback(function (ev) {
+        handler(ev && ev.payload ? ev.payload : ev);
+      });
+    } catch (e) {
+      return false;
+    }
+    Promise.resolve(
+      internals.invoke("plugin:event|listen", {
+        event: event,
+        target: { kind: "Window", label: view.tauriLabel },
+        handler: handlerId,
+      })
+    )
+      .then(function (id) {
+        view.tauriListeners.push({ event: event, id: id });
+      })
+      .catch(function () {
+        /* 没权限就只留 HTML5 分支 */
+      });
+    return true;
+  }
+
+  function dropPaths(payload) {
+    if (!payload) return [];
+    if (Array.isArray(payload.paths)) return payload.paths.map(String);
+    return [];
+  }
+
+  function bindDragDrop() {
+    listenTauriEvent("tauri://drag-enter", function (p) {
+      var n = dropPaths(p).length;
+      showDrop(true, "松开鼠标，把 " + (n || "") + " 个文件发送到远端");
+    });
+    listenTauriEvent("tauri://drag-over", function () {
+      showDrop(true);
+    });
+    listenTauriEvent("tauri://drag-leave", function () {
+      showDrop(false);
+    });
+    listenTauriEvent("tauri://drag-drop", function (p) {
+      showDrop(false);
+      var paths = dropPaths(p);
+      if (paths.length) sendFilesToRemote(paths);
+    });
+
+    // 宿主若关了原生拖放，浏览器会派发 HTML5 事件：给悬停反馈，但拿不到真实路径。
+    window.addEventListener("dragover", function (e) {
+      if (e.dataTransfer && [...e.dataTransfer.types].indexOf("Files") >= 0) {
+        e.preventDefault();
+        showDrop(true, "松开鼠标，把文件发送到远端");
+      }
+    });
+    window.addEventListener("dragleave", function (e) {
+      if (!e.relatedTarget) showDrop(false);
+    });
+    window.addEventListener("drop", function (e) {
+      if (!e.dataTransfer) return;
+      var files = e.dataTransfer.files;
+      if (!files || !files.length) return;
+      e.preventDefault();
+      showDrop(false);
+      toast("这个窗口拿不到拖入文件的真实路径，请点「发送文件」选择（" + files.length + " 个）", true);
+    });
+  }
+
   /**
    * 鼠标移动只保留「最新位置」：上一笔 HTTP 输入还没回来时不再叠请求，
    * 回来后再补发最后一个点。这样网络/后台稍慢时不会积压一串旧坐标，
@@ -1339,6 +1583,18 @@
         renderKeyboardState();
       });
       if (typeof offKb === "function") state.offs.push(offKb);
+      var offClip = ms.backend.onNotification("clipboard", function (p) {
+        if (!p) return;
+        if (p.direction === "in") {
+          toast("已接收对方的剪贴板（" + (p.chars || 0) + " 字符）");
+        }
+      });
+      if (typeof offClip === "function") state.offs.push(offClip);
+      var offFile = ms.backend.onNotification("file-progress", function (p) {
+        if (!p) return;
+        onFileProgress(p);
+      });
+      if (typeof offFile === "function") state.offs.push(offFile);
     } catch (e) {
       /* ignore */
     }
@@ -1349,7 +1605,10 @@
     stage.tabIndex = 0;
     focusStage();
     renderKeyboardState();
+    renderClipState();
+    renderTransfers();
     bindTabStrip();
+    bindDragDrop();
     window.addEventListener("focus", onWindowFocus);
     stage.addEventListener("mousemove", onMouseMove);
     stage.addEventListener("mouseenter", updateCursor);
@@ -1384,6 +1643,21 @@
     if ($("s-quality")) {
       $("s-quality").addEventListener("change", function () {
         void changeQuality(this.value);
+      });
+    }
+    if ($("s-clip-btn")) {
+      $("s-clip-btn").addEventListener("click", function () {
+        if (state.ended) return;
+        void syncClipboard(!state.clipSync, false);
+      });
+    }
+    if ($("s-send")) {
+      $("s-send").addEventListener("click", function () {
+        if (state.ended) {
+          toast("会话已结束", true);
+          return;
+        }
+        pickFiles();
       });
     }
     if ($("s-display")) {
@@ -1445,6 +1719,20 @@
       stopFallback(state);
       releaseAllKeys();
       state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
+      // 退订 Tauri 窗口事件，避免窗口销毁后回调还挂着。
+      try {
+        var internals = window.__TAURI_INTERNALS__ || null;
+        if (internals && typeof internals.invoke === "function") {
+          view.tauriListeners.forEach(function (l) {
+            void Promise.resolve(
+              internals.invoke("plugin:event|unlisten", { event: l.event, eventId: l.id })
+            ).catch(function () { /* ignore */ });
+          });
+        }
+      } catch (e) {
+        /* ignore */
+      }
+      view.tauriListeners = [];
       // 关闭会话窗口等同于断开全部远控；一次 RPC 收掉所有标签（含键盘钩子）。
       void call("remote.keyboardCaptureStop", { sessionId: state.info && state.info.sessionId }).catch(function () { /* ignore */ });
       void call("remote.disconnectAll", {}).catch(function () { /* ignore */ });

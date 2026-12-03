@@ -1,0 +1,263 @@
+/**
+ * 剪贴板同步 + 拖拽文件传输（真实双后台，非 mock）。
+ *
+ *  - 文件：B（查看器）把本地文件发给 A（被控端），A 落盘后回报路径，
+ *    本机读回内容比对 sha1，再清理掉测试文件。
+ *  - 剪贴板：开启双向同步后，改本机剪贴板应触发 A 的「收到剪贴板」；
+ *    反向再触发一次，验证 B 也能收到，并确认没有来回弹的循环。
+ *  - 测试会动本机剪贴板，结束时恢复原内容。
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFile, stat, unlink } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { defaultConfig } from "../backend/config.mjs";
+import { Helper } from "../backend/helper.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const dataA = path.join(root, "test/.tmp-xfer-a");
+const dataB = path.join(root, "test/.tmp-xfer-b");
+const srcDir = path.join(root, "test/.tmp-xfer-src");
+for (const d of [dataA, dataB, srcDir]) {
+  rmSync(d, { recursive: true, force: true });
+  mkdirSync(d, { recursive: true });
+}
+
+const a = defaultConfig();
+a.deviceName = "传输被控端";
+a.listenPort = 48131;
+a.udpPort = 48130;
+const b = defaultConfig();
+b.deviceName = "传输查看器";
+b.listenPort = 48231;
+b.udpPort = 48230;
+writeFileSync(path.join(dataA, "config.json"), JSON.stringify(a, null, 2));
+writeFileSync(path.join(dataB, "config.json"), JSON.stringify(b, null, 2));
+
+/** LR_BACKEND_EXE：用打包后的后台 exe（而不是 node 源码）跑同一套断言。 */
+const backendExe = process.env.LR_BACKEND_EXE || "";
+
+function startBackend(data, label) {
+  const child = backendExe
+    ? spawn(backendExe, [], {
+        cwd: path.dirname(backendExe),
+        env: { ...process.env, MS_PLUGIN_DATA_DIR: data },
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+    : spawn(process.execPath, [path.join(root, "backend/index.mjs")], {
+        cwd: path.join(root, "backend"),
+        env: { ...process.env, MS_PLUGIN_DATA_DIR: data },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+  child.stderr.on("data", (d) => {
+    const s = d.toString().trim();
+    if (s && !s.includes("helper:") && process.env.LR_VERBOSE) process.stderr.write(`[${label}] ${s}\n`);
+  });
+  let buf = "";
+  const pending = new Map();
+  const listeners = [];
+  const notes = [];
+  let id = 1;
+  child.stdout.on("data", (d) => {
+    buf += d.toString();
+    while (buf.includes("\n")) {
+      const line = buf.slice(0, buf.indexOf("\n"));
+      buf = buf.slice(buf.indexOf("\n") + 1);
+      if (!line.trim()) continue;
+      let m;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (m.id != null && pending.has(m.id)) {
+        pending.get(m.id)(m);
+        pending.delete(m.id);
+        continue;
+      }
+      if (m.method) {
+        notes.push(m);
+        for (const fn of listeners) fn(m);
+      }
+    }
+  });
+  function call(method, params, timeout = 20000) {
+    const n = id++;
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: n, method, params }) + "\n");
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        pending.delete(n);
+        reject(new Error("timeout " + method));
+      }, timeout);
+      pending.set(n, (m) => {
+        clearTimeout(t);
+        resolve(m);
+      });
+    });
+  }
+  function waitNote(method, pred, timeout = 8000) {
+    const hit = [...notes].reverse().find((m) => m.method === method && (!pred || pred(m.params)));
+    if (hit) return Promise.resolve(hit.params);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        listeners.splice(listeners.indexOf(fn), 1);
+        reject(new Error(`等待通知超时: ${method}`));
+      }, timeout);
+      const fn = (m) => {
+        if (m.method !== method) return;
+        if (pred && !pred(m.params)) return;
+        clearTimeout(timer);
+        listeners.splice(listeners.indexOf(fn), 1);
+        resolve(m.params);
+      };
+      listeners.push(fn);
+    });
+  }
+  return { child, call, waitNote, notes, onNote: (fn) => listeners.push(fn) };
+}
+
+function sha1(buf) {
+  return createHash("sha1").update(buf).digest("hex");
+}
+
+async function waitFor(fn, timeout = 8000, step = 120) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const v = await fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, step));
+  }
+  return null;
+}
+
+const A = startBackend(dataA, "A");
+const B = startBackend(dataB, "B");
+let helper = null;
+let originalClip = "";
+let exitCode = 0;
+
+try {
+  await A.call("init", {});
+  await B.call("init", {});
+  const stA = await A.call("status");
+  const ctl = stA.result.control;
+  const conn = await B.call("remote.connect", {
+    host: "127.0.0.1",
+    port: stA.result.service.listenPort,
+    code: ctl.code,
+    authMode: "temp",
+    password: ctl.tempPassword,
+  });
+  if (!conn.result || !conn.result.ok) throw new Error("连接失败: " + JSON.stringify(conn.result));
+  const sid = conn.result.sessionId;
+  console.log("session", sid);
+
+  /* ---------------- 文件传输 ---------------- */
+  const srcPath = path.join(srcDir, "lr-transfer-test.bin");
+  const payload = randomBytes(420 * 1024 + 137);
+  writeFileSync(srcPath, payload);
+  const wantHash = sha1(payload);
+
+  const started = await B.call("remote.sendFiles", { sessionId: sid, paths: [srcPath] });
+  if (!started.result || !started.result.ok) throw new Error("sendFiles 被拒绝: " + JSON.stringify(started.result));
+  console.log("sendFiles", started.result.count, "files, batch", started.result.batchId);
+
+  const doneNote = await A.waitNote("file-received", (p) => p && p.name === "lr-transfer-test.bin", 20000);
+  console.log("file received at", doneNote.path, doneNote.size);
+  const got = await readFile(doneNote.path);
+  if (sha1(got) !== wantHash) throw new Error("收到的文件内容与原文件不一致");
+  if (got.length !== payload.length) throw new Error("收到的文件长度不一致");
+  console.log("PASS 文件内容一致", got.length, "字节");
+
+  // 进度通知：至少要有 sending + done 两种状态。
+  const prog = B.notes.filter((m) => m.method === "file-progress");
+  const states = new Set(prog.map((m) => m.params.state));
+  if (!states.has("sending") || !states.has("done")) {
+    throw new Error("缺少文件进度通知: " + [...states].join(","));
+  }
+  console.log("PASS 进度通知", [...states].join("/"), prog.length, "条");
+
+  await unlink(doneNote.path).catch(() => {});
+  const recvDir = path.dirname(doneNote.path);
+  try {
+    if (existsSync(recvDir) && readdirSync(recvDir).length === 0) rmSync(recvDir, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+
+  /* ---------------- 剪贴板 ---------------- */
+  helper = new Helper(() => {});
+  await helper.start();
+  const saved = await helper.clipGet(0);
+  originalClip = saved.text || "";
+  await A.call("remote.disconnect", { sessionId: sid });
+
+  // 重新连一路，专门测剪贴板（避免与上面的文件会话混在一起）。
+  const conn2 = await B.call("remote.connect", {
+    host: "127.0.0.1",
+    port: stA.result.service.listenPort,
+    code: ctl.code,
+    authMode: "temp",
+    password: ctl.tempPassword,
+  });
+  if (!conn2.result || !conn2.result.ok) throw new Error("剪贴板会话连接失败");
+  const sid2 = conn2.result.sessionId;
+  const sync = await B.call("remote.clipboardSync", { sessionId: sid2, on: true });
+  if (!sync.result || !sync.result.ok) throw new Error("开启剪贴板同步失败: " + JSON.stringify(sync.result));
+  const info = await B.call("remote.sessionInfo", { sessionId: sid2 });
+  if (!info.result || info.result.clipboardSync !== true) throw new Error("sessionInfo 没有反映剪贴板同步状态");
+  console.log("PASS 剪贴板同步已开启");
+
+  const text1 = "LR-CLIP-" + randomBytes(4).toString("hex");
+  await helper.clipSet(text1);
+  const inNote = await A.waitNote("clipboard", (p) => p && p.direction === "in" && p.chars > 0, 10000);
+  console.log("A 收到剪贴板", inNote.chars, "字符");
+  const afterApply = await helper.clipGet(0);
+  if (afterApply.text !== text1) throw new Error("被控端没有把文本写进剪贴板");
+  console.log("PASS 本机复制 → 对方剪贴板");
+
+  const text2 = "LR-BACK-" + randomBytes(4).toString("hex");
+  await helper.clipSet(text2);
+  await A.waitNote("clipboard", (p) => p && p.direction === "out", 10000);
+  const backNote = await B.waitNote("clipboard", (p) => p && p.direction === "in", 10000);
+  console.log("B 收到剪贴板", backNote.chars, "字符");
+  console.log("PASS 对方剪贴板 → 本机");
+
+  // 回声抑制：静置 4 秒，不应出现持续互推。
+  const beforeA = A.notes.filter((m) => m.method === "clipboard").length;
+  const beforeB = B.notes.filter((m) => m.method === "clipboard").length;
+  await new Promise((r) => setTimeout(r, 4000));
+  const afterA2 = A.notes.filter((m) => m.method === "clipboard").length;
+  const afterB2 = B.notes.filter((m) => m.method === "clipboard").length;
+  if (afterA2 - beforeA > 2 || afterB2 - beforeB > 2) {
+    throw new Error(`剪贴板出现回声循环: A +${afterA2 - beforeA}, B +${afterB2 - beforeB}`);
+  }
+  console.log("PASS 无回声循环", `A+${afterA2 - beforeA}`, `B+${afterB2 - beforeB}`);
+
+  await B.call("remote.disconnectAll", {});
+} catch (e) {
+  console.error("FAIL", e?.message || e);
+  exitCode = 1;
+} finally {
+  try {
+    if (helper) {
+      if (originalClip) await helper.clipSet(originalClip);
+      await helper.stop();
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    A.child.kill();
+    B.child.kill();
+  } catch {
+    /* ignore */
+  }
+  rmSync(dataA, { recursive: true, force: true });
+  rmSync(dataB, { recursive: true, force: true });
+  rmSync(srcDir, { recursive: true, force: true });
+  process.exit(exitCode);
+}

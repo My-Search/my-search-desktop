@@ -2,6 +2,7 @@
  * 被控端 TCP 服务：控制码 + 固定/临时密码 + 加密会话 + 抓屏转发 + 键鼠注入。
  */
 import { createServer } from "node:net";
+import { createHash } from "node:crypto";
 
 import {
   deriveSessionKeys,
@@ -27,9 +28,19 @@ import {
   encodeMessage,
   parseJsonMessage,
 } from "./wire.mjs";
+import { FileReceiver } from "./transfer.mjs";
 
 const FAIL_WINDOW_MS = 60 * 1000;
 const FAIL_LIMIT = 6;
+/** 剪贴板同步的文本上限（字符）。超过就截断，避免一条消息把加密通道撑爆。 */
+const CLIP_LIMIT = 256 * 1024;
+/** 被控端剪贴板轮询间隔。 */
+const CLIP_POLL_MS = 900;
+
+/** 剪贴板内容指纹：只用来判断“两端是不是同一份文本”，不落盘。 */
+function hashText(text) {
+  return createHash("sha1").update(String(text ?? ""), "utf8").digest("hex");
+}
 
 export class ControlServer {
   constructor({ getConfig, getScreen, getHelperReady, helper, notify, audit, log }) {
@@ -418,6 +429,12 @@ class IncomingSession {
     this.log = log;
     this.closed = false;
     this.needKeyframe = false;
+    // 剪贴板：只有查看器要求“双向同步”时才轮询本机剪贴板并回传。
+    this.clipWatch = false;
+    this.clipTimer = null;
+    this.clipSeq = 0;
+    this.clipHash = "";
+    this.files = new FileReceiver({ notify: this.server.notify, log: this.log });
   }
 
   attach() {
@@ -456,6 +473,12 @@ class IncomingSession {
           void this.applyQuality(data.preset, data.fps);
         } else if (data.t === "display") {
           void this.applyDisplay(data.id);
+        } else if (data.t === "clip") {
+          void this.applyClipboard(data.text);
+        } else if (data.t === "clip-watch") {
+          this.setClipboardWatch(data.on === true);
+        } else if (this.files.isFileMessage(data.t)) {
+          void this.files.handle(this, data);
         } else if (data.t === "bye") {
           this.close("对方主动断开");
         }
@@ -472,6 +495,65 @@ class IncomingSession {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /* ---------------- 剪贴板同步 ---------------- */
+
+  async applyClipboard(text) {
+    if (this.closed) return;
+    const value = typeof text === "string" ? text : "";
+    if (!value) return;
+    this.clipHash = hashText(value);
+    try {
+      await this.server.helper.clipSet(value);
+      this.clipSeq = await this.server.helper.clipSeq();
+      this.server.log("debug", `剪贴板已更新（${value.length} 字符，来自查看器）`);
+      this.server.notify("clipboard", { direction: "in", chars: value.length });
+    } catch (e) {
+      this.server.log("debug", `写入剪贴板失败: ${e?.message || e}`);
+    }
+  }
+
+  setClipboardWatch(on) {
+    if (this.closed) return;
+    this.clipWatch = Boolean(on);
+    if (!this.clipWatch) {
+      clearInterval(this.clipTimer);
+      this.clipTimer = null;
+      return;
+    }
+    if (this.clipTimer) return;
+    void (async () => {
+      try {
+        this.clipSeq = await this.server.helper.clipSeq();
+      } catch {
+        /* ignore */
+      }
+    })();
+    this.clipTimer = setInterval(() => {
+      void this.pollClipboard();
+    }, CLIP_POLL_MS);
+    this.clipTimer.unref?.();
+  }
+
+  async pollClipboard() {
+    if (this.closed || !this.clipWatch) return;
+    try {
+      const seq = await this.server.helper.clipSeq();
+      if (!seq || seq === this.clipSeq) return;
+      this.clipSeq = seq;
+      const got = await this.server.helper.clipGet(CLIP_LIMIT);
+      const text = got.text || "";
+      if (!text) return;
+      const hash = hashText(text);
+      // 和自己刚写给系统剪贴板的内容一样就不回传，避免两端来回弹。
+      if (hash === this.clipHash) return;
+      this.clipHash = hash;
+      this.sendJson({ t: "clip", text });
+      this.server.notify("clipboard", { direction: "out", chars: text.length });
+    } catch (e) {
+      this.server.log("debug", `读取剪贴板失败: ${e?.message || e}`);
     }
   }
 
@@ -610,6 +692,13 @@ class IncomingSession {
     if (this.cleaned) return;
     this.cleaned = true;
     this.closed = true;
+    clearInterval(this.clipTimer);
+    this.clipTimer = null;
+    try {
+      this.files.dispose();
+    } catch {
+      /* ignore */
+    }
     if (this.server.active === this) this.server.active = null;
     void this.server.helper.captureStop();
     this.server.notify("session-end", {

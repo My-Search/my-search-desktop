@@ -16,6 +16,7 @@
 //! 注意：stdout 只允许写上述二进制帧；日志一律走 stderr。
 
 mod capture;
+mod clipboard;
 mod displays;
 mod input;
 mod vault;
@@ -268,6 +269,28 @@ fn main() {
                 Err(e) => fail(&writer, id, e),
             },
             "cursor.get" => ok(&writer, id, capture::cursor_info()),
+            "clipboard.seq" => ok(&writer, id, json!({ "seq": clipboard::seq() })),
+            "clipboard.get" => {
+                let limit = params
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                match clipboard::get_text(limit) {
+                    Ok((text, truncated)) => ok(
+                        &writer,
+                        id,
+                        json!({ "text": text, "truncated": truncated, "seq": clipboard::seq() }),
+                    ),
+                    Err(e) => fail(&writer, id, e),
+                }
+            }
+            "clipboard.set" => {
+                let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                match clipboard::set_text(text) {
+                    Ok(()) => ok(&writer, id, json!({ "ok": true, "seq": clipboard::seq() })),
+                    Err(e) => fail(&writer, id, e),
+                }
+            }
             "vault.protect" => {
                 let data = params.get("data").and_then(|v| v.as_str()).unwrap_or("");
                 match base64::engine::general_purpose::STANDARD.decode(data) {

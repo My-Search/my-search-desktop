@@ -167,6 +167,25 @@ export class Helper extends EventEmitter {
     return await this.call("displays.list", {}, 5000);
   }
 
+  /** 剪贴板序列号：本机剪贴板每次被写入都会变，用来便宜地判断“有没有更新”。 */
+  async clipSeq() {
+    const r = await this.call("clipboard.seq", {}, 3000);
+    return Number(r?.seq) || 0;
+  }
+
+  async clipGet(limit = 0) {
+    const r = await this.call("clipboard.get", { limit }, 5000);
+    return {
+      text: String(r?.text ?? ""),
+      truncated: r?.truncated === true,
+      seq: Number(r?.seq) || 0,
+    };
+  }
+
+  async clipSet(text) {
+    return await this.call("clipboard.set", { text: String(text ?? "") }, 6000);
+  }
+
   async stop() {
     const proc = this.proc;
     if (!proc) return;

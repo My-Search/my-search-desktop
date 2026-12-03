@@ -298,6 +298,12 @@ export class RemoteSession extends EventEmitter {
             if (nextDisplays.length) this.displays = nextDisplays;
             this.emit("display", data);
           }
+          // 剪贴板：对端主动推过来的文本。
+          if (data.t === "clip") this.emit("clip", data);
+          // 文件传输：ready/ack/done/error 交给上层状态机。
+          if (data.t === "file-ready" || data.t === "file-ack" || data.t === "file-done" || data.t === "file-error") {
+            this.emit("transfer", data);
+          }
         }
       }
     } catch (e) {
@@ -321,6 +327,16 @@ export class RemoteSession extends EventEmitter {
 
   sendDisplay(id) {
     return this.sendInput({ t: "display", id: String(id || "") });
+  }
+
+  /** 推一段剪贴板纯文本到对端。 */
+  sendClipboard(text) {
+    return this.sendInput({ t: "clip", text: String(text ?? "") });
+  }
+
+  /** 让对端开始/停止把它的剪贴板变化回传。 */
+  sendClipboardWatch(on) {
+    return this.sendInput({ t: "clip-watch", on: Boolean(on) });
   }
 
   close(reason = "已主动断开") {

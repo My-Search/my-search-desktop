@@ -9,6 +9,8 @@
     <symbol id="s-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
     <symbol id="s-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="s-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="s-clip" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2.4"/><path d="M9 4.5h6M8.5 9h7M8.5 13h7M8.5 17h4"/></symbol>
+    <symbol id="s-file" viewBox="0 0 24 24"><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11A2.5 2.5 0 0 0 20 18.5V15"/></symbol>
   </svg>
 
   <header class="s-bar">
@@ -35,6 +37,7 @@
       <span class="s-stat"><svg><use href="#s-lock"></use></svg><b id="s-encrypted">AES-256-GCM</b></span>
       <span class="s-stat"><svg><use href="#s-monitor"></use></svg><b id="s-resolution">—</b></span>
       <button type="button" class="s-stat hint s-kbd" id="s-keyboard-btn" title="点击接管键盘：按键只发往远程，不进入本机"><svg><use href="#s-keyboard"></use></svg><b id="s-keyboard-text">键盘本地</b></button>
+      <button type="button" class="s-stat hint s-clip" id="s-clip-btn" title="剪贴板同步：本机与对方复制的文本互通"><svg><use href="#s-clip"></use></svg><b id="s-clip-text">剪贴板</b></button>
     </div>
 
     <div class="s-actions">
@@ -58,6 +61,7 @@
           <option value="144">144</option>
         </select>
       </label>
+      <button type="button" class="s-btn" id="s-send" title="把本地文件发送到对方（也可以直接拖文件进这个窗口）"><svg><use href="#s-file"></use></svg><span>发送文件</span></button>
       <button type="button" class="s-btn" id="s-fullscreen" title="全屏（F11）"><svg><use href="#s-expand"></use></svg><span>全屏</span></button>
       <button type="button" class="s-btn danger" id="s-disconnect" title="断开远控"><svg><use href="#s-power"></use></svg><span>断开</span></button>
     </div>
@@ -84,6 +88,16 @@
         </div>
       </div>
     </div>
+
+    <div class="s-drop" id="s-drop" hidden>
+      <div class="s-drop-card">
+        <svg><use href="#s-file"></use></svg>
+        <strong>松开鼠标，把文件发送到远端</strong>
+        <span id="s-drop-desc">对方会存到「下载 · 局域网远控接收」</span>
+      </div>
+    </div>
+
+    <div class="s-transfers" id="s-transfers" hidden></div>
   </main>
 
   <footer class="s-foot">

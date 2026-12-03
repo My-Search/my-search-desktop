@@ -15,20 +15,37 @@ const sessionJs = await readFile(path.join(root, "ui", "session.js"), "utf8");
 const harness = String.raw`
 window.__ready = false;
 window.__closeCalls = [];
+window.__listenCalls = [];
+window.__callLog = [];
+window.__cbs = {};
+window.__cbSeq = 0;
 window.__TAURI_INTERNALS__ = {
 name: "tauri",
 metadata: { currentWindow: { label: "plugin-win-test" } },
+transformCallback: function (fn) { window.__cbs[++window.__cbSeq] = fn; return window.__cbSeq; },
 invoke: function (cmd, args) {
     // 焦点轮询：窗口在前台，不走“失焦释放键盘”分支。
     if (cmd === "plugin:window|is_focused") return Promise.resolve(true);
+    if (cmd === "plugin:event|listen") { window.__listenCalls.push(args); return Promise.resolve(args.handler); }
+    if (cmd === "plugin:event|unlisten") return Promise.resolve();
+    if (cmd === "plugin:dialog|open") return Promise.resolve(["C:\\tmp\\lr-a.txt", "C:\\tmp\\lr-b.txt"]);
     window.__closeCalls.push({ cmd: cmd, args: args });
     return Promise.resolve();
   }
+};
+window.__emit = function (event, payload) {
+  var hit = window.__listenCalls.filter(function (l) { return l.event === event; })[0];
+  if (!hit) return false;
+  var fn = window.__cbs[hit.handler];
+  if (typeof fn !== "function") return false;
+  fn({ event: event, payload: payload });
+  return true;
 };
 var __handlers = {};
 var ms = {
   backend: {
     call: function (method, params) {
+      window.__callLog.push({ method: method, params: params });
       if (method === "remote.sessionInfo") return Promise.resolve({
         ok: true, sessionId: "demo-session-001", peerName: "工作室台式机",
         host: "192.168.1.8", port: 45931, screen: { width: 1280, height: 720 },
@@ -37,7 +54,7 @@ var ms = {
           { id: "primary", name: "DISPLAY1", x: 0, y: 0, w: 1280, h: 720, primary: true, scale: 1 },
           { id: "display-2", name: "DISPLAY2", x: 1280, y: 0, w: 1920, h: 1080, primary: false, scale: 1 }
         ],
-        cursorOverlay: true,
+        cursorOverlay: true, clipboardSync: false,
         streamUrl: "/stream", inputUrl: "/input", stateUrl: "/state", disconnectUrl: "/disconnect"
       });
       if (method === "remote.setDisplay") return Promise.resolve({
@@ -45,6 +62,10 @@ var ms = {
         display: { id: "display-2", name: "DISPLAY2", x: 1280, y: 0, w: 1920, h: 1080, primary: false, scale: 1 },
         screen: { width: 1920, height: 1080 }
       });
+      if (method === "remote.clipboardSync") {
+        return Promise.resolve({ ok: true, on: !params || params.on !== false });
+      }
+      if (method === "remote.sendFiles") return Promise.resolve({ ok: true, count: 1, batchId: "b0" });
       return Promise.resolve({ ok: true });
     },
     onNotification: function (name, fn) { __handlers[name] = fn; return function () {}; }
@@ -162,6 +183,48 @@ console.log("display options", await ev("[...document.getElementById('s-display'
 await ev("document.getElementById('s-display').value='display-2'; document.getElementById('s-display').dispatchEvent(new Event('change'))");
 await waitFor("document.getElementById('s-resolution').textContent.indexOf('1920') === 0");
 console.log("display switched", await ev("document.getElementById('s-display').value + ' ' + document.getElementById('s-resolution').textContent"));
+
+/* ---------- 剪贴板同步 / 拖拽发文件 ---------- */
+const clipOn = await ev("document.getElementById('s-clip-btn').classList.contains('on')");
+const clipCalls = await ev("JSON.stringify(window.__callLog.filter(function (c) { return c.method === 'remote.clipboardSync'; }))");
+console.log("clipboard on", clipOn, clipCalls);
+if (!clipOn) throw new Error("会话建立后剪贴板同步没有默认开启");
+if (clipCalls.indexOf('"on":true') < 0) throw new Error("没有向后台发送开启剪贴板同步");
+
+await ev("document.getElementById('s-clip-btn').click()");
+await waitFor("document.getElementById('s-clip-btn').classList.contains('on') === false");
+console.log("clipboard toggled off", await ev("document.getElementById('s-clip-text').textContent"));
+await ev("document.getElementById('s-clip-btn').click()");
+await waitFor("document.getElementById('s-clip-btn').classList.contains('on') === true");
+
+// 「发送文件」按钮：走原生选择框，拿到真实路径后交给后台。
+await ev("document.getElementById('s-send').click()");
+await waitFor("window.__callLog.some(function (c) { return c.method === 'remote.sendFiles'; })");
+const sentByDialog = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).pop() || {}).params)");
+console.log("sendFiles via dialog", sentByDialog);
+if (sentByDialog.indexOf("lr-a.txt") < 0 || sentByDialog.indexOf("lr-b.txt") < 0) {
+  throw new Error("选择框返回的路径没有传给后台: " + sentByDialog);
+}
+
+// 原生拖放：宿主开着拖放处理器，页面只能收到 tauri://drag-*。
+await ev("window.__emit('tauri://drag-enter', { paths: ['C:\\\\tmp\\\\拖入.txt'] })");
+await waitFor("document.getElementById('s-drop').hidden === false");
+console.log("drop overlay", await ev("document.getElementById('s-drop-desc').textContent"));
+await ev("window.__emit('tauri://drag-drop', { paths: ['C:\\\\tmp\\\\拖入.txt'] })");
+await waitFor("document.getElementById('s-drop').hidden === true");
+const sentByDrop = await ev("JSON.stringify((window.__callLog.filter(function (c) { return c.method === 'remote.sendFiles'; }).pop() || {}).params)");
+console.log("sendFiles via drop", sentByDrop);
+if (sentByDrop.indexOf("拖入.txt") < 0) throw new Error("拖入的文件路径没有传给后台: " + sentByDrop);
+
+// 进度面板：sending 显示百分比，done 显示完成。
+await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度报告.pdf', size: 1000, sent: 400, state: 'sending' })");
+await waitFor("document.querySelectorAll('.s-xfer').length > 0");
+console.log("xfer row", await ev("document.querySelector('.s-xfer .p').textContent"));
+if ((await ev("document.querySelector('.s-xfer .p').textContent")) !== "40%") throw new Error("进度百分比不正确");
+await ev("__handlers['file-progress']({ batchId: 'b1', index: 0, name: '季度报告.pdf', size: 1000, sent: 1000, state: 'done', path: 'C:\\\\Users\\\\x\\\\Downloads\\\\局域网远控接收\\\\季度报告.pdf' })");
+await waitFor("document.querySelector('.s-xfer').className.indexOf('done') >= 0");
+console.log("xfer done", await ev("document.querySelector('.s-xfer .p').textContent"));
+console.log("clipboard/files ok");
 // 会话结束自动关闭窗口回归：必须走 Tauri 的 plugin:window|close，
 // 不能退回 window.close()（Windows 上会留下黑色空窗口）。
 await ev("window.__sessionEnd({direction:'out',sessionId:'demo-session-001',reason:'被控端已断开'})");

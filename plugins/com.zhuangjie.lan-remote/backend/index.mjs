@@ -7,6 +7,7 @@
  *   本机会话窗口通过 127.0.0.1 随机端口读取 MJPEG，不把大帧塞进宿主通知总线。
  */
 import { mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { platform } from "node:os";
 import { createInterface } from "node:readline";
 
@@ -36,8 +37,9 @@ import { KeyboardHook } from "./keyboard-hook.mjs";
 import { SessionHub } from "./hub.mjs";
 import { normalizeCaptureFps, normalizeCaptureQuality, publicQuality, CAPTURE_PRESETS, CAPTURE_FPS_OPTIONS } from "./quality.mjs";
 import { ControlServer } from "./server.mjs";
+import { receiveDir, startFileBatch } from "./transfer.mjs";
 
-const PLUGIN_VERSION = "1.0.19";
+const PLUGIN_VERSION = "1.0.20";
 const OS = platform();
 
 /* ======================= 通道 ======================= */
@@ -99,6 +101,94 @@ const VIEWER_ALIVE_GRACE_MS = 12000;
 
 /** 键盘钩子续租宽限：窗口在后台被节流/崩溃后，最多这么久就自动把键盘还给本机。 */
 const KEYBOARD_RENEW_GRACE_MS = 6000;
+
+/* ---------------- 剪贴板同步 ---------------- */
+/** 同步的文本上限（字符）：太大就不是“剪贴板”了，而且会拖慢加密通道。 */
+const CLIP_LIMIT = 256 * 1024;
+const CLIP_POLL_MS = 800;
+let clipTimer = null;
+let clipSeq = 0;
+let clipHash = "";
+let clipBusy = false;
+
+function hashText(text) {
+  return createHash("sha1").update(String(text ?? ""), "utf8").digest("hex");
+}
+
+/**
+ * 把本机剪贴板推给所有打开了同步的会话。
+ * 只在内容真的变了才发；和自己刚写入的内容一致就不发（防止两端来回弹）。
+ */
+async function pushLocalClipboard() {
+  if (!helperReady || clipBusy) return false;
+  const targets = liveOuts().filter((o) => o.clipSync);
+  if (!targets.length) return false;
+  clipBusy = true;
+  try {
+    const got = await helper.clipGet(CLIP_LIMIT);
+    const text = got.text || "";
+    if (got.seq) clipSeq = got.seq;
+    if (!text) {
+      clipHash = "";
+      return false;
+    }
+    const hash = hashText(text);
+    if (hash === clipHash) return false;
+    clipHash = hash;
+    for (const out of targets) out.session.sendClipboard(text);
+    notify("clipboard", { direction: "out", chars: text.length, sessionId: targets[0].session.sessionId });
+    return true;
+  } catch (e) {
+    log("debug", `读取本机剪贴板失败: ${e?.message || e}`);
+    return false;
+  } finally {
+    clipBusy = false;
+  }
+}
+
+/** 轮询本机剪贴板：先用序列号判断有没有变，变了才去读文本。 */
+async function pollLocalClipboard() {
+  if (!helperReady || clipBusy) return;
+  if (!liveOuts().some((o) => o.clipSync)) return;
+  try {
+    const seq = await helper.clipSeq();
+    if (!seq || seq === clipSeq) return;
+    clipSeq = seq;
+    await pushLocalClipboard();
+  } catch {
+    /* 下一轮再试 */
+  }
+}
+
+function ensureClipTimer() {
+  if (clipTimer) return;
+  clipTimer = setInterval(() => {
+    void pollLocalClipboard();
+  }, CLIP_POLL_MS);
+  clipTimer.unref?.();
+}
+
+/** 对端推来的剪贴板：写进本机剪贴板，并把指纹记下来避免回弹。 */
+async function applyRemoteClipboard(out, text) {
+  const value = String(text ?? "");
+  if (!value || !helperReady) return;
+  const hash = hashText(value);
+  if (hash === clipHash) return;
+  try {
+    await helper.clipSet(value);
+    clipHash = hash;
+    clipSeq = await helper.clipSeq();
+    notify("clipboard", {
+      direction: "in",
+      chars: value.length,
+      sessionId: out.session.sessionId,
+      peerName: out.peerName,
+    });
+    log("info", `已接收 ${out.peerName} 的剪贴板（${value.length} 字符）`);
+  } catch (e) {
+    log("debug", `写入剪贴板失败: ${e?.message || e}`);
+  }
+}
 
 const helperLog = (level, message) => log(level, `helper: ${message}`);
 const keyboardHook = new KeyboardHook((level, message) => log(level, `keyboard: ${message}`));
@@ -626,6 +716,9 @@ async function doConnect(params) {
     port: target.port,
   });
   session.on("warn", (m) => log("warn", m));
+  session.on("clip", (data) => {
+    void applyRemoteClipboard(out, data?.text);
+  });
 
   // 先占位，保证 hub 的回调里能按 session 找到自己这一路。
   const out = {
@@ -641,6 +734,8 @@ async function doConnect(params) {
     // 这一路是否持有本机的全局键盘钩子；续租时间用于识别“窗口已失焦/崩溃”。
     keyboardNative: false,
     keyboardRenewAt: 0,
+    // 这一路是否打开了剪贴板同步（双向：本机↔对端）。
+    clipSync: false,
   };
 
   const hub = new SessionHub({
@@ -815,6 +910,7 @@ async function handle(id, method, params) {
           leaseTimer = setInterval(reapKeyboardLease, 2000);
           leaseTimer.unref?.();
         }
+        ensureClipTimer();
         helper = new Helper(helperLog);
         helper.on("event", (msg) => {
           if (msg && msg.event === "stop_control") {
@@ -1004,8 +1100,58 @@ async function handle(id, method, params) {
         displays: out.session.displays,
         quality: out.session.quality,
         cursorOverlay: out.session.cursorOverlay === true,
+        clipboardSync: out.clipSync === true,
+        receiveDir: receiveDir(),
         ...out.urls,
       });
+      return;
+    }
+
+    case "remote.clipboardSync": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      const on = params?.on !== false;
+      out.clipSync = on;
+      out.session.sendClipboardWatch(on);
+      if (on && helperReady) {
+        // 对齐“当前已知内容”，避免一开同步就把本地剪贴板里很久以前的内容推过去。
+        try {
+          clipSeq = await helper.clipSeq();
+          clipHash = hashText((await helper.clipGet(CLIP_LIMIT)).text || "");
+        } catch {
+          /* 读不到就等下一轮变化 */
+        }
+        if (params?.force === true) await pushLocalClipboard();
+        ensureClipTimer();
+      }
+      notify("clipboard-sync", { sessionId: out.session.sessionId, on });
+      log("info", `剪贴板同步${on ? "开启" : "关闭"}`);
+      result(id, { ok: true, on });
+      return;
+    }
+
+    case "remote.sendFiles": {
+      const out = resolveOut(params?.sessionId);
+      if (!out) {
+        result(id, { ok: false, code: "E_NO_SESSION", message: "当前没有进行中的远控会话" });
+        return;
+      }
+      const paths = Array.isArray(params?.paths) ? params.paths : [];
+      try {
+        const r = await startFileBatch({
+          session: out.session,
+          paths,
+          log,
+          onProgress: (p) => notify("file-progress", { sessionId: out.session.sessionId, ...p }),
+        });
+        log("info", `开始发送 ${r.count} 个文件到 ${out.peerName}`);
+        result(id, { ok: true, ...r, receiveDir: receiveDir() });
+      } catch (e) {
+        result(id, { ok: false, code: e?.code || "E_FILE", message: e?.message || "发送文件失败" });
+      }
       return;
     }
 
@@ -1234,8 +1380,10 @@ async function shutdown(reason) {
   clearInterval(rotateTimer);
   clearInterval(reapTimer);
   clearInterval(leaseTimer);
+  clearInterval(clipTimer);
   reapTimer = null;
   leaseTimer = null;
+  clipTimer = null;
   try {
     for (const out of [...outs.values()]) {
       try {
