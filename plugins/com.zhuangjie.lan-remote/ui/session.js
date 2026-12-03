@@ -1808,11 +1808,16 @@
   /** 远端保存位置弹窗的交互：路径框回车、目录双击进入、常用位置、确定/取消。 */
   function bindPicker() {
     var modal = $("s-pick");
-    if (!modal) return;
+    var pathInput = $("s-pick-path");
+    var listBox = $("s-pick-list");
+    var chipsBox = $("s-pick-chips");
+    // 缺任何一块就别绑，免得一个 null 把整个 bind() 打断（会话页会整页失去交互）。
+    if (!modal || !pathInput || !listBox || !chipsBox) return;
+    if (!$("s-pick-x") || !$("s-pick-cancel") || !$("s-pick-ok")) return;
     $("s-pick-x").addEventListener("click", closePicker);
     $("s-pick-cancel").addEventListener("click", closePicker);
     $("s-pick-ok").addEventListener("click", confirmPicker);
-    $("s-pick-path").addEventListener("keydown", function (e) {
+    pathInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
         e.preventDefault();
         loadPicker(this.value.trim());
@@ -1821,12 +1826,12 @@
         closePicker();
       }
     });
-    $("s-pick-list").addEventListener("click", function (e) {
+    listBox.addEventListener("click", function (e) {
       var btn = e.target && e.target.closest ? e.target.closest("[data-path]") : null;
       if (!btn) return;
       loadPicker(btn.getAttribute("data-path") || "");
     });
-    $("s-pick-chips").addEventListener("click", function (e) {
+    chipsBox.addEventListener("click", function (e) {
       var btn = e.target && e.target.closest ? e.target.closest("[data-path]") : null;
       if (!btn) return;
       loadPicker(btn.getAttribute("data-path") || "");

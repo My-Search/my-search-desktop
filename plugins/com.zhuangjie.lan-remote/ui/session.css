@@ -159,6 +159,9 @@
   color: var(--s-ok);
 }
 .s-stat.s-clip.on b { color: var(--s-ok); }
+/* 对端版本过旧：按钮置灰，点不动，但把原因留在 title 里。 */
+.s-stat.s-clip.old { opacity: .45; cursor: not-allowed; }
+.s-stat.s-clip.old b { color: var(--s-muted); }
 
 .s-actions { display: flex; gap: 7px; flex: none; align-items: center; }
 .s-quality {
