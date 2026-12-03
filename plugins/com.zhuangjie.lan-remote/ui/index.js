@@ -7,10 +7,14 @@
 (function (ms, env, plugin, host) {
   "use strict";
 
-  var app = document.getElementById("app");
+  // 内嵌（inlay）形态下 host 是本实例的会话载体：所有查找都必须收敛在载体内部。
+  // 宿主重新挂载插件时会新建一个载体，旧脚本的定时器若按 document 全局查找，
+  // 会写进新载体的同名元素（例如 #temp-countdown），表现为「倒计时 / 已过期」闪换。
+  var scopeEl = host && typeof host.querySelector === "function" ? host : document;
+  var app = scopeEl.querySelector("#app");
   if (!app) return;
 
-  var $ = function (id) { return document.getElementById(id); };
+  var $ = function (id) { return scopeEl.querySelector("#" + id); };
   var state = {
     status: null,
     settings: null,
@@ -225,6 +229,7 @@
   function renderShell() {
     var st = state.status;
     if (!st) return;
+    if (!alive()) { cleanup(); return; }
     var device = st.device || {};
     var ctl = st.control || {};
     var svc = st.service || {};
@@ -1083,18 +1088,31 @@
     await refresh(true);
     subscribe();
     state.pollTimer = setInterval(function () {
+      if (!alive()) { cleanup(); return; }
       if (document.hidden || state.busy || state.modal) return;
       void refresh(true);
     }, 12000);
     state.countdownTimer = setInterval(function () {
+      if (!alive()) { cleanup(); return; }
       var ctl = currentControl();
-      if (ctl && ctl.tempExpiresAt) $("temp-countdown").textContent = countdownText(ctl.tempExpiresAt);
+      var el = $("temp-countdown");
+      if (el && ctl && ctl.tempExpiresAt) el.textContent = countdownText(ctl.tempExpiresAt);
     }, 1000);
-    window.addEventListener("pagehide", function () {
-      clearInterval(state.pollTimer);
-      clearInterval(state.countdownTimer);
-      state.offs.forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
-    }, { once: true });
+    // 宿主销毁会话时调用（inlay 摘除 DOM 不会触发 pagehide，旧脚本必须能被回收，
+    // 否则它的 1 秒定时器会一直往新挂载的同一个元素里写旧状态）。
+    if (host && typeof host === "object") {
+      try { host.__msPluginCleanup = cleanup; } catch (e) { /* ignore */ }
+    }
+    window.addEventListener("pagehide", cleanup, { once: true });
+  }
+
+  function cleanup() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    if (state.countdownTimer) clearInterval(state.countdownTimer);
+    state.pollTimer = null;
+    state.countdownTimer = null;
+    (state.offs || []).forEach(function (off) { try { off(); } catch (e) { /* ignore */ } });
+    state.offs = [];
   }
 
   void boot();
