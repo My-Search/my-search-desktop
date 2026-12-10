@@ -47,6 +47,36 @@ export async function readPluginBinary(pluginId: string, relPath: string): Promi
 }
 
 /** 列出插件目录内的文件（安装时校验 / 面板展示用） */
+/** 磁盘上真实存在的插件快照（id 以清单为准；id ≠ 目录名的目录不会被返回） */
+export interface InstalledPluginSnapshot {
+  /** `plugins/` 下的目录名（存在性判定的唯一依据） */
+  dirName: string;
+  /** 清单可读且与目录名一致时的插件 id，否则 null */
+  id: string | null;
+  /** plugin.json 原文（不可读 / 非 JSON 时为 null） */
+  manifest: string | null;
+  /** 清单最后写入时间（ms） */
+  modifiedMs: number;
+}
+
+/** 扫描磁盘上的插件目录（注册表对账的「事实」来源） */
+export async function scanInstalledPlugins(): Promise<InstalledPluginSnapshot[]> {
+  if (!isTauri) return [];
+  return await invoke<InstalledPluginSnapshot[]>("plugin_scan_installed");
+}
+
+/** 读取注册表落盘镜像（`internal/plugin-registry.json`；从未写过返回 null） */
+export async function loadRegistryMirror(): Promise<string | null> {
+  if (!isTauri) return null;
+  return await invoke<string | null>("plugin_registry_mirror_load");
+}
+
+/** 写入注册表落盘镜像（Rust 侧原子写，避免半截 JSON 让下次启动误判损坏） */
+export async function saveRegistryMirror(json: string): Promise<void> {
+  if (!isTauri) return;
+  await invoke("plugin_registry_mirror_save", { json });
+}
+
 export async function listPluginFiles(pluginId: string): Promise<PluginFileEntry[]> {
   if (isTauri) {
     return await invoke<PluginFileEntry[]>("plugin_list_files", { pluginId });

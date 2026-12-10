@@ -37,6 +37,7 @@ import {
   syncRegistryGateway,
   syncShortcutActions,
 } from "../../lib/plugins/gateway.ts";
+import { healPluginRegistryFromDisk } from "../../lib/plugins/registry-heal.ts";
 import { envGrantsOf, envPermissionOf } from "../../lib/plugins/env-store.ts";
 import type { EnvPickResult } from "../../composables/useEnvPicker.ts";
 import {
@@ -299,7 +300,22 @@ export function usePluginHost(opts: PluginHostRuntimeOptions) {
   }
 
   /** 从 localStorage 读注册表并原子同步网关（幂等；内容未变则跳过） */
+  /** 本次会话是否已做过「磁盘 → 注册表」自愈（见 registry-heal.ts） */
+  let healedFromDisk = false;
+
   async function reload(force = false): Promise<void> {
+    // 【注册表自愈】localStorage 被 Chromium 整库删掉重建后，注册表会静默变空，
+    // 于是磁盘上的插件全部「消失」。这里在首次重读前（以及注册表意外为空时）以
+    // 磁盘 `plugins/<id>/plugin.json` 为准对账：重建缺失记录、从落盘镜像补回用户态。
+    // 必须在算指纹之前做，否则会先记住空表的指纹、自愈后也不再重读。
+    if (!healedFromDisk || loadRegistry().plugins.length === 0) {
+      healedFromDisk = true;
+      try {
+        await healPluginRegistryFromDisk();
+      } catch (e) {
+        console.warn("[插件] 注册表自愈失败（按现状继续）:", e);
+      }
+    }
     const fp = registryFingerprint();
     if (!force && fp === syncedFingerprint && loaded.value) return;
     registry = loadRegistry();

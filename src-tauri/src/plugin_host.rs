@@ -1351,6 +1351,149 @@ fn collect_files(
     Ok(())
 }
 
+/* ============================================================
+ * 注册表自愈：磁盘扫描 + 落盘镜像
+ *
+ * 为什么需要：注册表的「唯一权威副本」原本只存在 WebView 的 localStorage，
+ * 而 localStorage 是 Chromium 可以整库删除重建的（版本不兼容 / 损坏 / 清理）。
+ * 2026-12-10 就发生过：Local Storage 的 leveldb 被删后重建（日志
+ * "Creating DB ... since it was missing"），注册表归零，磁盘上 11 个插件
+ * 全部从面板消失，用户没有任何自救途径。
+ *
+ * 因此这里补两条腿：
+ *   1. `plugin_scan_installed`：把 `plugins/<id>/plugin.json` 的真实情况交给前端，
+ *      让注册表能按磁盘对账（文件在就一定能重新发现）；
+ *   2. `plugin_registry_mirror_*`：注册表每写一次都落一份到
+ *      `internal/plugin-registry.json`，localStorage 被清也能立刻还原用户态
+ *      （授权 / 自启动 / 主题等偏好）。
+ * ============================================================ */
+
+/// 注册表镜像文件名（`internal/` 下，与备份归档的 internal 分片同名概念）
+const REGISTRY_MIRROR_FILE: &str = "plugin-registry.json";
+/// 镜像大小上限：注册表含完整清单，13 个插件约 100KB；给足余量但不允许无界
+const MAX_REGISTRY_MIRROR_BYTES: u64 = 8 * 1024 * 1024;
+/// 单个插件清单大小上限（与 plugin_read_dev_manifest 对齐）
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+
+/// `plugins/<id>/` 的一份磁盘快照（注册表对账的输入）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledPluginSnapshot {
+    /// 目录名（`plugins/` 下的条目名）。**存在性判定的唯一依据**：
+    /// 清单可能一时读不出来（被杀软占用 / 正在写入），那不代表插件被卸载。
+    pub dir_name: String,
+    /// 插件 id：清单可读、可解析、且与目录名一致时才给出（否则 None）
+    pub id: Option<String>,
+    /// 清单原文：解析语义交给前端（Rust 不重复实现一遍清单规则）；不可读时为 None
+    pub manifest: Option<String>,
+    /// 清单文件最后写入时间（ms，取不到为 0）
+    pub modified_ms: u64,
+}
+
+/// 注册表镜像路径（`internal/plugin-registry.json`）
+fn registry_mirror_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| err(format!("取应用数据目录失败: {e}")))?
+        .join("internal");
+    std::fs::create_dir_all(&dir).map_err(|e| err(format!("创建内部状态目录失败: {e}")))?;
+    Ok(dir.join(REGISTRY_MIRROR_FILE))
+}
+
+/// 扫描已安装插件目录。
+///
+/// 只认 `plugins/<dir>/plugin.json`，且要求清单 `id` 与目录名一致：宿主其它命令
+/// 都是按 id 拼目录（`plugin_dir(id)`），两者不一致的目录即便存在也读不到，
+/// 收进注册表只会制造「看得见、点不开」的坏记录，因此只给出 id。
+/// 目录本身**一律**返回：清单一时读不出来（占用/正在写入）不代表插件被卸载，
+/// 调用方按「目录在不在」决定记录去留。
+#[tauri::command]
+pub fn plugin_scan_installed(app: AppHandle) -> Result<Vec<InstalledPluginSnapshot>, String> {
+    let root = plugins_root(&app)?;
+    let mut out: Vec<InstalledPluginSnapshot> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        // 目录还不存在（全新安装）不是错误：返回空表，前端按「没有插件」处理
+        return Ok(out);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().to_string();
+        // `.trash` / `.staging` 等内部目录不参与
+        if dir_name.starts_with('.') {
+            continue;
+        }
+        let manifest_path = path.join("plugin.json");
+        // 目录一律计入快照（存在性），清单能否读出再单独判定
+        let mut snapshot = InstalledPluginSnapshot {
+            dir_name: dir_name.clone(),
+            id: None,
+            manifest: None,
+            modified_ms: 0,
+        };
+        if let Ok(meta) = std::fs::metadata(&manifest_path) {
+            if meta.is_file() && meta.len() <= MAX_MANIFEST_BYTES {
+                if let Ok(text) = std::fs::read_to_string(&manifest_path) {
+                    if let Ok(json) = serde_json::from_str::<Value>(&text) {
+                        // id 只在「可读 + 可解析 + 与目录名一致 + 合法」时给出：宿主其它
+                        // 命令都按 id 拼目录，两者不一致的记录只会「看得见、点不开」
+                        if let Some(id) = json.get("id").and_then(|v| v.as_str()) {
+                            if id == dir_name && validate_plugin_id(id).is_ok() {
+                                snapshot.id = Some(id.to_string());
+                            }
+                        }
+                        snapshot.manifest = Some(text);
+                    }
+                }
+                snapshot.modified_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+            }
+        }
+        out.push(snapshot);
+    }
+    out.sort_by(|a, b| a.dir_name.cmp(&b.dir_name));
+    Ok(out)
+}
+
+/// 读取注册表镜像（不存在返回 None：首次运行或从未写过）
+#[tauri::command]
+pub fn plugin_registry_mirror_load(app: AppHandle) -> Result<Option<String>, String> {
+    let path = registry_mirror_path(&app)?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(format!("读取注册表镜像失败: {e}"))),
+    }
+}
+
+/// 写入注册表镜像（原子写：先写临时文件再替换，避免半截 JSON 让下次启动误判为损坏）
+#[tauri::command]
+pub fn plugin_registry_mirror_save(app: AppHandle, json: String) -> Result<(), String> {
+    if json.len() as u64 > MAX_REGISTRY_MIRROR_BYTES {
+        return Err(err(format!(
+            "注册表过大（上限 {}MB）",
+            MAX_REGISTRY_MIRROR_BYTES / 1024 / 1024
+        )));
+    }
+    let path = registry_mirror_path(&app)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes()).map_err(|e| err(format!("写入注册表镜像失败: {e}")))?;
+    match std::fs::rename(&tmp, &path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(err(format!("替换注册表镜像失败: {e}")))
+        }
+    }
+}
+
 /// 读取本地文件为 base64（安装包选择后读入内存；扩展名白名单避免被当作任意文件读取器）
 #[tauri::command]
 pub fn plugin_read_local_base64(path: String) -> Result<String, String> {

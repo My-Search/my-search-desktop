@@ -4384,6 +4384,10 @@ pub fn run() {
             plugin_host::plugin_read_text,
             plugin_host::plugin_read_binary,
             plugin_host::plugin_list_files,
+            // ---------- 注册表自愈（磁盘扫描 + 落盘镜像） ----------
+            plugin_host::plugin_scan_installed,
+            plugin_host::plugin_registry_mirror_load,
+            plugin_host::plugin_registry_mirror_save,
             plugin_host::plugin_read_local_base64,
             plugin_host::plugin_open_dir,
             plugin_host::plugin_check_path,

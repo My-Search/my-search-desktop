@@ -546,6 +546,11 @@ export function saveRegistry(reg: PluginRegistryFile): void {
   try {
     // 走 storageSet：同时触发同步宿主的变更钩子（注册表也是要同步的数据）。
     storageSet(PLUGIN_REGISTRY_KEY, reg);
+    // 落盘镜像（`internal/plugin-registry.json`）：localStorage 是 Chromium 可以整库
+    // 删掉重建的存储，注册表不能只有这一份。启动时的对账逻辑见 registry-heal.ts。
+    void import("./ipc.ts")
+      .then((m) => m.saveRegistryMirror(JSON.stringify(reg)))
+      .catch(() => {});
     if (
       typeof window !== "undefined" &&
       typeof window.dispatchEvent === "function" &&

@@ -12,6 +12,35 @@
 
 ---
 
+## v7.10.9 - 2026-12-10
+
+### 修复
+
+- **插件全部从面板消失（注册表被清空）**：根因是注册表的唯一权威副本只存在 WebView 的
+  localStorage，而 Chromium 会因「存储版本不兼容 / 损坏 / 清理」把整个 Local Storage 的
+  leveldb 删掉重建（LevelDB 自身的日志即为 `Creating DB ... since it was missing`）。
+  注册表归零后 `loadRegistry()` 又把「读不到」静默当作「没装过」，于是磁盘上插件文件
+  完好、面板里却一个都不剩，用户没有任何自救入口。
+  现在**启动时以磁盘 `plugins/<id>/plugin.json` 为准对账**：注册表缺失的记录自动重建、
+  清单与版本按磁盘校正；用户态（授权 / 自启动 / 主题 / 暂停使用 / 拒绝记录 / 首次安装
+  时间）一律保留，不会被清单覆盖。
+- **自愈不会悄悄提权**：重建记录只自动授予「非极高风险」权限；`backend.spawn`、
+  `secret.read`、`gesture.exec`、`plugin.install` 仍必须由用户在界面上当场确认。
+- **不误删记录**：只有「相对路径 `plugins/<id>`、且磁盘上确实不存在」的记录才被移除；
+  目录直挂（仓库源码）、绝对路径记录与内置插件记录均不受影响。扫描失败时整轮跳过，
+  不做任何删改。
+
+### 新增
+
+- **注册表落盘镜像** `internal/plugin-registry.json`：`saveRegistry` 每次写入都镜像一份
+  （新命令 `plugin_registry_mirror_save` 原子写、`plugin_registry_mirror_load` 读取），
+  localStorage 被清后仍能把用户态原样恢复。
+- **Rust 命令 `plugin_scan_installed`**：把磁盘上真实存在的插件（含 `plugin.json` 原文）
+  交给宿主对账；清单损坏、或目录名与清单 `id` 不一致的目录会被跳过（后者按 id 拼路径
+  本来也读不到，收进注册表只会制造「看得见、点不开」的坏记录）。
+- 单测 `test/plugin-registry-heal.test.mjs`：钉死 7 组契约——磁盘重建、不自动授予极高
+  风险权限、镜像恢复用户态、只删真没了的、幂等不重复写盘、坏清单跳过、坏镜像降级。
+
 ## v7.10.8 - 2026-12-03
 
 ### 修复
