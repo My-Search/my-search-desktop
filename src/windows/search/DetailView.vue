@@ -4,12 +4,16 @@
  *
  * - 简述/附加内容：v-html 渲染 markdown（Vue 托管 DOM，禁止手工 innerHTML 覆盖
  *   同级 v-if 节点，否则下一次 patch 会 insertBefore(null) 崩溃）
+ * - 正文链接由宿主接管点击（见 onBodyClick）：主窗口是无装饰翻译层窗口，WebView2
+ *   对 `target="_blank"` 静默不处理，必须自己走 openExternal 才「点得开」
  * - 脚本视图：v-if 渲染一个 .script-view 容器，内容由 useScriptHost 注入
  *   （脚本内容本身是「原生 DOM 写入」，只在容器内部操作，不影响 Vue 的 vdom）
  * - 高度自适应由 useDetailHeight 提供（ResizeObserver + 窗口高度下发）
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { escapeHtml, md2html, scrollToText } from "../../lib/util";
+import { resolveDetailBodyLink } from "../../lib/detail-body-link";
+import { openExternal } from "../../lib/tauri-bridge";
 import { useDetailHeight } from "./useDetailHeight";
 import type { SearchItem } from "../../types/index";
 
@@ -80,6 +84,31 @@ function codeCopyMount(elementSelector: string): void {
     (pre as HTMLElement).style.position = "relative";
     pre.appendChild(copyButton);
   });
+}
+
+/**
+ * 正文里的链接点击：一律拦下 WebView 的默认行为，再按链接类型分流。
+ *
+ * 主窗口是无边框翻译层窗口（decorations:false / skipTaskbar / alwaysOnTop），
+ * WebView2 对 `target="_blank"` 的新窗口请求默认静默丢弃——既不导航也不弹窗，
+ * 表现为「点链接没反应」。因此正文容器上的点击委托（仅 v-html 正文，不含脚本/插件视图）：
+ * 外链交给系统默认浏览器打开，页内锚点在详情视图里滚动定位（仍然不发起 WebView 导航）。
+ * 相对路径 / 空地址 / javascript: 之类也不放行：让翻译层窗口去导航，只会把
+ * 搜索框窗口变成一个残缺的网页窗口。
+ */
+function onBodyClick(e: MouseEvent): void {
+  const anchor = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+  if (!anchor) return;
+  e.preventDefault();
+  const action = resolveDetailBodyLink(anchor.getAttribute("href"));
+  if (action.kind === "external") {
+    void openExternal(action.url);
+    return;
+  }
+  if (action.kind !== "anchor") return;
+  // 页内锚点：标题由 showdown 生成 id，滚动定位到它
+  const target = textView.value?.querySelector(`#${CSS.escape(action.id)}`);
+  target?.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 
 /** 文本型内容渲染完成后的收尾（复制按钮 + 高度 + 关键词定位） */
@@ -185,6 +214,8 @@ onBeforeUnmount(() => {
     -->
     <div v-else-if="isPlugin" ref="pluginHost" class="plugin-view"></div>
     <!-- 简述内容 / 附加内容：Vue 托管 v-html（禁止手工覆盖，避免破坏 vdom） -->
-    <div v-else v-html="bodyHtml"></div>
+    <!-- 链接点击只在这里接管，不挂到 #text_show 上：脚本/插件视图的 DOM 也在 #text_show 内，
+         它们自己管理交互，宿主不该拦截 -->
+    <div v-else v-html="bodyHtml" @click="onBodyClick"></div>
   </div>
 </template>
